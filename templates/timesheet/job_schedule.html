@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Jornada · {% endblock %}
+{% block content %}
+<div class="mx-auto max-w-2xl">
+  <a href="{% url 'timesheet:company_detail' job.company_id %}" class="inline-flex min-h-11 items-center text-sm text-slate-500 hover:underline">← {{ job.company.name }}</a>
+  <h1 class="mb-1 text-xl font-semibold tracking-tight md:text-2xl">Jornada de {{ job.user.get_full_name|default:job.user.username }}</h1>
+  <p class="mb-4 text-sm text-slate-500 md:mb-6">Carga horária prevista por dia da semana, em minutos (480 = 8h, 240 = 4h, 0 = folga).</p>
+
+  <form method="post" class="card space-y-6 p-4 sm:p-6">
+    {% csrf_token %}
+    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+      {% include "partials/field.html" with field=form.role_title %}
+      {% include "partials/field.html" with field=form.hourly_rate %}
+    </div>
+
+    <div>
+      <h2 class="mb-3 text-sm font-semibold text-slate-700">Minutos por dia</h2>
+      {# Phones: one row per day (label | input | hours). Desktop: 7 columns. #}
+      <div class="divide-y divide-slate-100 sm:grid sm:grid-cols-4 sm:gap-3 sm:divide-y-0 lg:grid-cols-7">
+        {% for field in weekday_fields %}
+          <div class="grid grid-cols-[6rem_1fr_3.5rem] items-center gap-3 py-2 sm:block sm:space-y-1 sm:py-0">
+            <label for="{{ field.id_for_label }}" class="text-sm font-medium text-slate-700 sm:block sm:text-xs sm:text-slate-600">{{ field.label|cut:" (min)"|capfirst }}</label>
+            {{ field }}
+            <p class="text-right text-sm tabular-nums text-slate-500 sm:text-left sm:text-xs sm:text-slate-400" data-hours-for="{{ field.id_for_label }}"></p>
+            {% for error in field.errors %}<p class="col-span-3 text-sm text-rose-600">{{ error }}</p>{% endfor %}
+          </div>
+        {% endfor %}
+      </div>
+      <p class="mt-3 text-sm text-slate-600">Total semanal: <b data-weekly-total>—</b></p>
+    </div>
+
+    <div class="grid grid-cols-1 gap-2 sm:flex">
+      <button class="btn btn-primary">Salvar jornada</button>
+      <a href="{% url 'timesheet:company_detail' job.company_id %}" class="btn btn-ghost">Cancelar</a>
+    </div>
+  </form>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var fmt = function (m) { m = Math.max(0, parseInt(m || 0, 10)); return Math.floor(m / 60) + "h" + String(m % 60).padStart(2, "0"); };
+  var inputs = Array.from(document.querySelectorAll("[data-hours-for]")).map(function (hint) {
+    return { hint: hint, input: document.getElementById(hint.dataset.hoursFor) };
+  });
+  function update() {
+    var total = 0;
+    inputs.forEach(function (p) { p.hint.textContent = fmt(p.input.value); total += Math.max(0, parseInt(p.input.value || 0, 10)); });
+    document.querySelector("[data-weekly-total]").textContent = fmt(total);
+  }
+  inputs.forEach(function (p) { p.input.addEventListener("input", update); });
+  update();
+})();
+</script>
+{% endblock %}

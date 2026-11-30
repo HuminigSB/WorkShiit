@@ -1,0 +1,21 @@
+<div id="job-row-{{ job.pk }}" class="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+  <div class="min-w-0">
+    <p class="font-medium">{{ job.user.get_full_name|default:job.user.username }}</p>
+    <p class="truncate text-sm text-slate-500">{{ job.user.email|default:"sem e-mail" }}</p>
+  </div>
+  {% if decided %}
+    {% if job.status == 'APPROVED' %}
+      <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
+        <span class="rounded-full bg-emerald-100 px-3 py-1 text-center text-sm font-medium text-emerald-700">Aprovado</span>
+        <a href="{% url 'timesheet:job_schedule' job.pk %}" class="btn btn-outline">Definir jornada →</a>
+      </div>
+    {% else %}
+      <span class="rounded-full bg-slate-100 px-3 py-1 text-center text-sm font-medium text-slate-600">Recusado</span>
+    {% endif %}
+  {% else %}
+    <div class="grid grid-cols-2 gap-2 sm:flex" hx-target="#job-row-{{ job.pk }}" hx-swap="outerHTML">
+      <button hx-post="{% url 'timesheet:job_decide' job.pk 'approve' %}" class="btn btn-success">Aprovar</button>
+      <button hx-post="{% url 'timesheet:job_decide' job.pk 'reject' %}" hx-confirm="Recusar a solicitação?" class="btn btn-outline text-rose-600">Recusar</button>
+    </div>
+  {% endif %}
+</div>

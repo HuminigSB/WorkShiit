@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+{% load timesheet_extras %}
+{% block title %}Vínculos · {% endblock %}
+{% block content %}
+<h1 class="mb-4 text-2xl font-semibold tracking-tight md:mb-6">Meus vínculos</h1>
+
+{# ---------------- Active ---------------- #}
+<section class="mb-6">
+  <h2 class="section-title">Ativos</h2>
+  {% if groups.active %}
+    <div class="grid grid-cols-1 gap-3">
+      {% for job in groups.active %}
+        <div class="card p-4">
+          <div class="mb-3 md:mb-0 md:flex md:items-center md:justify-between md:gap-4">
+            <div class="min-w-0">
+              <p class="font-semibold">{{ job.company.name }}
+                {% if job.is_owner %}<span class="ml-1 rounded-md bg-indigo-100 px-1.5 py-0.5 text-xs font-medium text-indigo-700">Proprietário</span>{% endif %}
+              </p>
+              <p class="text-sm text-slate-500">
+                {{ job.role_title|default:job.get_role_display }} · desde {{ job.start_date|date:"d/m/Y" }} · {{ job.weekly_minutes|hm }}/semana
+              </p>
+            </div>
+            <div class="mt-3 grid grid-cols-2 gap-2 md:mt-0 md:flex md:shrink-0">
+              <a href="{% url 'timesheet:dashboard' %}?job={{ job.pk }}" class="btn btn-primary col-span-2 md:col-span-1">Bater ponto</a>
+              <a href="{% url 'timesheet:job_report' job.pk %}" class="btn btn-outline">Relatório</a>
+              {% if job.is_owner %}
+                <a href="{% url 'timesheet:company_detail' job.company_id %}" class="btn btn-outline">Gerenciar</a>
+              {% endif %}
+              <form method="post" action="{% url 'timesheet:job_archive' job.pk %}" class="{% if not job.is_owner %}contents{% else %}col-span-2 md:col-span-1{% endif %}"
+                    onsubmit="return confirm('Encerrar este vínculo? O histórico será mantido, mas você não poderá mais bater ponto nele.');">
+                {% csrf_token %}
+                <button class="btn btn-danger w-full">Encerrar</button>
+              </form>
+            </div>
+          </div>
+        </div>
+      {% endfor %}
+    </div>
+  {% else %}
+    <p class="card p-4 text-sm text-slate-500">Nenhum vínculo ativo. Crie uma empresa ou use um código de convite abaixo.</p>
+  {% endif %}
+</section>
+
+{% if groups.pending %}
+<section class="mb-6">
+  <h2 class="section-title">Aguardando aprovação</h2>
+  <div class="grid grid-cols-1 gap-3">
+    {% for job in groups.pending %}
+      <div class="flex flex-col gap-2 rounded-2xl border border-amber-200 bg-amber-50 p-4 sm:flex-row sm:items-center sm:justify-between">
+        <p class="font-medium">{{ job.company.name }} <span class="text-sm font-normal text-amber-700">· pendente</span></p>
+        <form method="post" action="{% url 'timesheet:job_archive' job.pk %}">
+          {% csrf_token %}
+          <button class="btn btn-ghost w-full sm:w-auto">Cancelar solicitação</button>
+        </form>
+      </div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+{# ---------------- Join / create ---------------- #}
+<div class="mb-6 grid grid-cols-1 gap-4 md:grid-cols-2 md:gap-6">
+  <section class="card p-4 sm:p-6">
+    <h2 class="font-semibold">Entrar em uma empresa</h2>
+    <p class="mb-4 text-sm text-slate-500">Peça o código de convite (8 caracteres) ao responsável.</p>
+    <form method="post" action="{% url 'timesheet:job_apply' %}" class="space-y-3">
+      {% csrf_token %}
+      {% include "partials/field.html" with field=apply_form.invite_code %}
+      <button class="btn btn-primary w-full md:w-auto">Solicitar entrada</button>
+    </form>
+  </section>
+
+  <section class="card p-4 sm:p-6">
+    <h2 class="font-semibold">Criar empresa</h2>
+    <p class="mb-4 text-sm text-slate-500">Você será o proprietário e poderá convidar pessoas.</p>
+    <form method="post" action="{% url 'timesheet:company_create' %}" class="space-y-3">
+      {% csrf_token %}
+      {% include "partials/field.html" with field=company_form.name %}
+      {% include "partials/field.html" with field=company_form.cnpj %}
+      {% include "partials/field.html" with field=company_form.audit_email %}
+      {% include "timesheet/partials/company_policy_fields.html" with fields=company_policy_fields %}
+      <button class="btn btn-outline w-full md:w-auto">Criar empresa</button>
+    </form>
+  </section>
+</div>
+
+{# ---------------- History ---------------- #}
+{% if groups.history %}
+<section>
+  <h2 class="section-title">Histórico</h2>
+  <ul class="card divide-y divide-slate-100">
+    {% for job in groups.history %}
+      <li class="flex items-center justify-between gap-3 p-4">
+        <div class="min-w-0">
+          <p class="truncate font-medium">{{ job.company.name }}</p>
+          <p class="text-sm text-slate-500">{{ job.get_status_display }} · {{ job.start_date|date:"d/m/Y" }} – {{ job.end_date|date:"d/m/Y"|default:"—" }}</p>
+        </div>
+        {% if job.status == 'ARCHIVED' %}<a href="{% url 'timesheet:job_report' job.pk %}" class="btn btn-ghost shrink-0 text-indigo-600">Relatório</a>{% endif %}
+      </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% endblock %}

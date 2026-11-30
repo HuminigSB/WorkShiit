@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="pt-BR">
+<body style="margin:0;padding:24px;background:#f8fafc;font-family:Arial,Helvetica,sans-serif;color:#1e293b;">
+  <table role="presentation" width="100%" style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;">
+    <tr>
+      <td style="padding:20px 24px;border-bottom:1px solid #e2e8f0;">
+        <div style="font-size:12px;color:#64748b;text-transform:uppercase;letter-spacing:.05em;">{{ APP_NAME }} · Comprovante de ponto</div>
+        <div style="font-size:22px;font-weight:bold;margin-top:4px;color:{% if entry.entry_type == 'IN' %}#047857{% else %}#be123c{% endif %};">
+          {{ entry.get_entry_type_display }} · {{ local_timestamp|date:"d/m/Y H:i:s" }}
+        </div>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:16px 24px;">
+        {% if entry.is_manual_time %}
+          <div style="margin-bottom:12px;padding:10px 12px;background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;color:#92400e;font-size:13px;">
+            <b>Horário informado manualmente pelo colaborador.</b> O horário real de recebimento pelo servidor está registrado abaixo e compõe o hash.
+          </div>
+        {% endif %}
+        <table role="presentation" width="100%" style="font-size:14px;line-height:1.6;">
+          <tr><td style="color:#64748b;width:170px;">Empresa</td><td>{{ company.name }}{% if company.cnpj %} <span style="color:#64748b;">(CNPJ {{ company.cnpj }})</span>{% endif %}</td></tr>
+          <tr><td style="color:#64748b;">Colaborador</td><td>{{ employee_name }}{% if employee.email %} <span style="color:#64748b;">&lt;{{ employee.email }}&gt;</span>{% endif %}</td></tr>
+          <tr><td style="color:#64748b;">Tipo</td><td>{{ entry.get_entry_type_display }}</td></tr>
+          <tr><td style="color:#64748b;">Horário registrado</td><td>{{ local_timestamp|date:"d/m/Y H:i:s" }} ({{ timezone_name }}){% if entry.is_manual_time %} <b style="color:#b45309;">[manual]</b>{% endif %}<br><span style="color:#64748b;font-size:12px;">{{ utc_timestamp }}</span></td></tr>
+          <tr><td style="color:#64748b;">Recebido pelo servidor</td><td>{{ local_recorded_at|date:"d/m/Y H:i:s" }} ({{ timezone_name }})<br><span style="color:#64748b;font-size:12px;">{{ utc_recorded_at }}</span></td></tr>
+          {% if entry.is_manual_time %}<tr><td style="color:#64748b;">Diferença</td><td>{{ entry.manual_offset_minutes }} min em relação ao envio</td></tr>{% endif %}
+          <tr><td style="color:#64748b;">Coordenadas</td><td>
+            {% if entry.has_location %}{{ entry.latitude }}, {{ entry.longitude }} · <a href="{{ entry.maps_url }}" style="color:#4f46e5;">Abrir no Google Maps</a>{% else %}não informadas{% endif %}
+          </td></tr>
+          <tr><td style="color:#64748b;">Foto</td><td>{% if entry.photo %}anexada a este e-mail{% else %}não enviada{% endif %}</td></tr>
+          {% if entry.notes %}<tr><td style="color:#64748b;">Observação</td><td>{{ entry.notes }}</td></tr>{% endif %}
+          <tr><td style="color:#64748b;">Registro nº</td><td>{{ entry.pk }}</td></tr>
+        </table>
+        <div style="margin-top:16px;padding:12px;background:#f1f5f9;border-radius:8px;">
+          <div style="font-size:12px;color:#64748b;">Hash de auditoria (SHA-256)</div>
+          <div style="font-family:Consolas,monospace;font-size:12px;word-break:break-all;margin-top:4px;">{{ entry.audit_hash }}</div>
+        </div>
+        <p style="font-size:12px;color:#64748b;margin-top:16px;">
+          Este e-mail é uma prova externa do registro. O hash permite verificar que o registro não foi alterado no sistema depois do envio.
+        </p>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>

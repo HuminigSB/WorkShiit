@@ -1,0 +1,12 @@
+<div class="space-y-1.5">
+  {% if field.field.widget.input_type == "checkbox" %}
+    <label class="flex min-h-12 items-center gap-3 text-base text-slate-700">{{ field }} {{ field.label }}</label>
+  {% else %}
+    <label for="{{ field.id_for_label }}" class="label">
+      {{ field.label }}{% if not field.field.required %} <span class="font-normal text-slate-400">(opcional)</span>{% endif %}
+    </label>
+    {{ field }}
+  {% endif %}
+  {% if field.help_text %}<p class="text-xs text-slate-500">{{ field.help_text|safe }}</p>{% endif %}
+  {% for error in field.errors %}<p class="text-sm text-rose-600">{{ error }}</p>{% endfor %}
+</div>

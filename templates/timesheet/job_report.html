@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% load timesheet_extras %}
+{% block title %}Relatório · {% endblock %}
+{% block content %}
+<div class="mb-4 md:mb-6">
+  <a href="{% if is_self %}{% url 'timesheet:jobs' %}{% else %}{% url 'timesheet:company_detail' job.company_id %}{% endif %}" class="inline-flex min-h-11 items-center text-sm text-slate-500 hover:underline">← Voltar</a>
+  <div class="md:flex md:items-end md:justify-between md:gap-4">
+    <div class="min-w-0">
+      <h1 class="text-xl font-semibold tracking-tight md:text-2xl">{{ job.user.get_full_name|default:job.user.username }} · {{ job.company.name }}</h1>
+      <p class="text-sm text-slate-500">{{ job.role_title|default:job.get_role_display }} · {{ job.get_status_display }}
+        · {{ job.start_date|date:"d/m/Y" }}{% if job.end_date %} – {{ job.end_date|date:"d/m/Y" }}{% endif %}</p>
+    </div>
+    {# Month switcher: full width on phones #}
+    <div class="mt-3 grid grid-cols-[3rem_1fr_3rem] items-center gap-2 md:mt-0 md:w-72">
+      <a href="?month={{ prev_month|date:'Y-m' }}" class="btn btn-outline px-0" aria-label="Mês anterior">←</a>
+      <span class="text-center font-semibold">{{ month|date:"F \d\e Y"|capfirst }}</span>
+      <a href="?month={{ next_month|date:'Y-m' }}" class="btn btn-outline px-0" aria-label="Próximo mês">→</a>
+    </div>
+  </div>
+</div>
+
+<dl class="mb-4 grid grid-cols-2 gap-2 sm:gap-3 md:mb-6 md:grid-cols-4">
+  <div class="card p-3 sm:p-4"><dt class="text-xs text-slate-500">Trabalhado</dt><dd class="text-xl font-semibold tabular-nums sm:text-2xl">{{ totals.worked|hm }}</dd></div>
+  <div class="card p-3 sm:p-4"><dt class="text-xs text-slate-500">Meta</dt><dd class="text-xl font-semibold tabular-nums sm:text-2xl">{{ totals.expected|hm }}</dd></div>
+  <div class="card p-3 sm:p-4"><dt class="text-xs text-slate-500">Banco de horas</dt><dd class="text-xl font-semibold tabular-nums sm:text-2xl {{ totals.balance|balance_class }}">{{ totals.balance|signed_hm }}</dd></div>
+  <div class="card p-3 sm:p-4">
+    <dt class="text-xs text-slate-500">Valor estimado</dt>
+    <dd class="text-xl font-semibold tabular-nums sm:text-2xl">{% if estimated_value is not None %}R$ {{ estimated_value|floatformat:2 }}{% else %}—{% endif %}</dd>
+  </div>
+</dl>
+
+<div class="mb-2 flex justify-end">
+  <a href="?month={{ month|date:'Y-m' }}&show_cancelled={{ show_cancelled|yesno:'0,1' }}"
+     class="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-slate-500 hover:bg-slate-100"
+     aria-pressed="{{ show_cancelled|yesno:'true,false' }}">
+    <span class="inline-block h-4 w-7 rounded-full p-0.5 {% if show_cancelled %}bg-indigo-600{% else %}bg-slate-300{% endif %}">
+      <span class="block h-3 w-3 rounded-full bg-white {% if show_cancelled %}translate-x-3{% endif %}"></span>
+    </span>
+    Mostrar anulados{% if cancelled_in_month %} ({{ cancelled_in_month }}){% endif %}
+  </a>
+</div>
+
+{# Mobile: one card per day (only days with expected hours or entries, past/today) #}
+<ul class="card divide-y divide-slate-100 md:hidden">
+  {% for row in rows %}
+    {% if not row.is_future and row.is_workday or row.entries %}
+      <li class="p-4 {% if row.is_today %}bg-indigo-50/60{% endif %}">
+        <div class="flex items-baseline justify-between gap-3">
+          <p class="font-semibold">{{ row.date|date:"d/m" }} <span class="text-sm font-normal text-slate-400">{{ row.weekday_label }}</span></p>
+          <p class="font-semibold tabular-nums {{ row.balance|balance_class }}">{{ row.balance|signed_hm }}</p>
+        </div>
+        <p class="text-xs text-slate-500">{{ row.worked|hm }} trabalhadas de {{ row.expected|hm }}</p>
+        {% if row.entries %}
+          <div class="mt-2 flex flex-wrap gap-1.5">
+            {% for e in row.entries %}
+              {% include "timesheet/partials/entry_chip.html" with seconds=False %}
+            {% endfor %}
+          </div>
+        {% endif %}
+      </li>
+    {% endif %}
+  {% empty %}
+    <li class="p-4 text-center text-sm text-slate-400">Sem dias neste mês.</li>
+  {% endfor %}
+</ul>
+
+{# Desktop: full month table #}
+<div class="card hidden overflow-x-auto md:block">
+  <table class="w-full text-sm">
+    <thead class="text-left text-xs uppercase text-slate-400">
+      <tr><th class="px-6 py-3">Dia</th><th class="px-3 py-3">Registros</th><th class="px-3 py-3 text-right">Trabalhado</th><th class="px-3 py-3 text-right">Meta</th><th class="px-6 py-3 text-right">Saldo</th></tr>
+    </thead>
+    <tbody class="divide-y divide-slate-100">
+      {% for row in rows %}
+        <tr class="align-top {% if row.is_future %}text-slate-300{% elif not row.is_workday and not row.worked %}text-slate-400{% endif %} {% if row.is_today %}bg-indigo-50/50{% endif %}">
+          <td class="whitespace-nowrap px-6 py-2">{{ row.date|date:"d/m" }} <span class="text-xs text-slate-400">{{ row.weekday_label|slice:":3" }}</span></td>
+          <td class="px-3 py-2">
+            <div class="flex flex-wrap gap-1.5">
+              {% for e in row.entries %}
+                {% include "timesheet/partials/entry_chip.html" with seconds=True %}
+              {% empty %}<span class="text-slate-300">—</span>{% endfor %}
+            </div>
+          </td>
+          <td class="px-3 py-2 text-right tabular-nums">{% if not row.is_future %}{{ row.worked|hm }}{% endif %}</td>
+          <td class="px-3 py-2 text-right tabular-nums">{{ row.expected|hm }}</td>
+          <td class="px-6 py-2 text-right font-medium tabular-nums {{ row.balance|balance_class }}">{% if not row.is_future %}{{ row.balance|signed_hm }}{% endif %}</td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+<p class="mt-3 text-xs text-slate-400">Registros anulados continuam guardados (com hash) e não contam nas horas. ✎ = horário informado manualmente (o horário real de envio fica registrado e entra no hash). ✓ = hash SHA-256 recalculado confere com o registrado no momento da batida. Uma entrada sem saída por mais de {{ max_shift_hours }}h é considerada esquecida e não soma horas.</p>
+{% endblock %}

@@ -1,0 +1,18 @@
+{# Punch policy settings (only rendered on owner-only / creator forms). #}
+<fieldset class="space-y-1 rounded-xl border border-slate-200 p-3">
+  <legend class="px-1 text-sm font-medium text-slate-700">Regras de registro de ponto</legend>
+  {% for field in fields %}
+    {% if field.field.widget.input_type == "checkbox" %}
+      <label class="flex min-h-12 cursor-pointer items-start gap-3 py-1.5">
+        <span class="pt-0.5">{{ field }}</span>
+        <span class="leading-tight">
+          <span class="block text-base text-slate-800">{{ field.label }}</span>
+          {% if field.help_text %}<span class="block text-xs text-slate-500">{{ field.help_text }}</span>{% endif %}
+        </span>
+      </label>
+      {% for error in field.errors %}<p class="text-sm text-rose-600">{{ error }}</p>{% endfor %}
+    {% else %}
+      <div class="py-1.5 pl-8">{% include "partials/field.html" %}</div>
+    {% endif %}
+  {% endfor %}
+</fieldset>

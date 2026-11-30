@@ -1,0 +1,292 @@
+{% load timesheet_extras %}
+<div id="punch-area" class="space-y-4 md:space-y-6">
+
+  {# ---------------- Job selector ---------------- #}
+  {% if jobs|length > 1 %}
+    {# Mobile: one full-width native select (big target, OS picker) #}
+    <div class="md:hidden">
+      <label for="job-select" class="sr-only">Vínculo</label>
+      <select id="job-select" name="job" class="input font-medium"
+              hx-get="{% url 'timesheet:punch_area' %}" hx-trigger="change"
+              hx-target="#punch-area" hx-swap="outerHTML">
+        {% for j in jobs %}<option value="{{ j.pk }}" {% if j.pk == job.pk %}selected{% endif %}>{{ j.company.name }}</option>{% endfor %}
+      </select>
+    </div>
+    {# Desktop: pills #}
+    <div class="hidden flex-wrap gap-2 md:flex" aria-label="Vínculos ativos">
+      {% for j in jobs %}
+        <button type="button"
+                hx-get="{% url 'timesheet:punch_area' %}?job={{ j.pk }}"
+                hx-target="#punch-area" hx-swap="outerHTML"
+                hx-push-url="{% url 'timesheet:dashboard' %}?job={{ j.pk }}"
+                class="min-h-10 rounded-full border px-4 text-sm font-medium transition
+                       {% if j.pk == job.pk %}border-indigo-600 bg-indigo-600 text-white{% else %}border-slate-300 bg-white text-slate-700 hover:border-indigo-400{% endif %}">
+          {{ j.company.name }}
+        </button>
+      {% endfor %}
+    </div>
+  {% endif %}
+
+  {# ---------------- Feedback ---------------- #}
+  {% if created_entry %}
+    <div role="status" class="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
+      <p class="text-base font-semibold">
+        ✔ {{ created_entry.get_entry_type_display }} registrada {% if created_entry.is_manual_time %}em {{ created_entry.timestamp|date:"d/m H:i" }}{% else %}às {{ created_entry.timestamp|date:"H:i:s" }}{% endif %}
+      </p>
+      {% if created_entry.is_manual_time %}
+        <p class="mt-1 text-xs text-amber-800">Horário informado manualmente · enviado ao servidor às {{ created_entry.recorded_at|date:"d/m H:i:s" }}.</p>
+      {% endif %}
+      <p class="mt-1 break-all font-mono text-[11px] leading-snug text-emerald-800">SHA-256: {{ created_entry.audit_hash }}</p>
+      <p class="mt-2 text-xs">
+        {% if emailed_to %}Comprovante enviado para: {{ emailed_to|join:", " }}.
+        {% else %}Nenhum comprovante enviado por e-mail (sem destinatário configurado ou falha no envio).{% endif %}
+        {% if not created_entry.has_location %} · Sem coordenadas GPS.{% endif %}
+      </p>
+    </div>
+  {% endif %}
+  {% if punch_error %}
+    <div role="alert" class="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">{{ punch_error }}</div>
+  {% endif %}
+  {% if cancelled_entry %}
+    <div role="status" class="rounded-2xl border border-slate-200 bg-slate-100 p-4 text-sm text-slate-700">
+      <p class="font-semibold">Registro anulado: {{ cancelled_entry.get_entry_type_display }} de {{ cancelled_entry.timestamp|date:"d/m H:i:s" }}.</p>
+      <p class="mt-1 text-xs">
+        Ele continua no histórico (use “Mostrar anulados”) e não conta mais nas horas.
+        {% if emailed_to %}Aviso de anulação enviado para: {{ emailed_to|join:", " }}.{% endif %}
+      </p>
+    </div>
+  {% endif %}
+
+  <div class="grid grid-cols-1 gap-4 md:grid-cols-5 md:gap-6">
+    {# ---------------- Punch card ---------------- #}
+    <section class="card p-4 sm:p-6 md:col-span-2">
+      <div class="mb-3 flex items-start justify-between gap-2">
+        <div class="min-w-0">
+          <p class="truncate text-sm font-semibold text-slate-800">{{ job.company.name }}</p>
+          <p class="truncate text-xs text-slate-500">{{ job.role_title|default:job.get_role_display }}</p>
+        </div>
+        {% if today.has_open_entry %}<span class="shrink-0 rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-medium text-emerald-700">● Em jornada</span>{% endif %}
+      </div>
+
+      <div class="mb-4 text-center">
+        <div data-clock class="font-mono text-5xl font-semibold tabular-nums tracking-tight text-slate-800 md:text-4xl">--:--:--</div>
+        <div class="mt-1 text-sm text-slate-500">{% now "l, d \d\e F" %}</div>
+      </div>
+
+      {# Company punch policy #}
+      {% with req_loc=job.company.require_location req_photo=job.company.require_photo %}
+      <div class="mb-4 grid grid-cols-2 gap-2 text-xs" aria-label="Exigências da empresa">
+        <div class="flex min-h-10 items-center justify-center gap-1.5 rounded-xl px-2 {% if req_loc %}bg-amber-50 text-amber-800 ring-1 ring-amber-200{% else %}bg-slate-50 text-slate-500{% endif %}">
+          <span aria-hidden="true">📍</span> Localização <b class="font-semibold">{% if req_loc %}obrigatória{% else %}opcional{% endif %}</b>
+        </div>
+        <div class="flex min-h-10 items-center justify-center gap-1.5 rounded-xl px-2 {% if req_photo %}bg-amber-50 text-amber-800 ring-1 ring-amber-200{% else %}bg-slate-50 text-slate-500{% endif %}">
+          <span aria-hidden="true">📷</span> Foto <b class="font-semibold">{% if req_photo %}obrigatória{% else %}opcional{% endif %}</b>
+        </div>
+      </div>
+      {% endwith %}
+
+      <form id="punch-form"
+            hx-post="{% url 'timesheet:punch' %}" hx-trigger="punch"
+            hx-target="#punch-area" hx-swap="outerHTML"
+            hx-encoding="multipart/form-data"
+            data-require-location="{{ job.company.require_location|yesno:'1,0' }}"
+            data-require-photo="{{ job.company.require_photo|yesno:'1,0' }}"
+            class="space-y-3">
+        {% csrf_token %}
+        <input type="hidden" name="job" value="{{ job.pk }}">
+        <input type="hidden" name="latitude">
+        <input type="hidden" name="longitude">
+
+        {% if job.company.allow_manual_time %}
+          {# Manual time: follows the device clock until the user edits it; only an edited value is sent. #}
+          <input type="hidden" name="custom_timestamp">
+          <div class="rounded-xl border border-slate-200 bg-slate-50 p-3" data-manual-time>
+            <div class="mb-1.5 flex items-center justify-between gap-2">
+              <label for="punch-manual-time" class="label">Data e hora da batida</label>
+              <button type="button" data-manual-time-reset class="hidden min-h-9 rounded-lg px-2 text-sm font-medium text-indigo-600 hover:bg-indigo-50">Usar agora</button>
+            </div>
+            <input id="punch-manual-time" type="datetime-local" class="input" data-manual-time-input
+                   data-tolerance="{{ job.company.manual_time_tolerance_minutes }}">
+            <p class="mt-1.5 text-xs text-slate-500" data-manual-time-hint>
+              {% if job.company.manual_time_tolerance_minutes %}
+                Tolerância de ajuste: até {{ job.company.manual_time_tolerance_minutes }} min.
+              {% else %}
+                Ajuste de horário livre.
+              {% endif %}
+              O horário real do envio também fica registrado.
+            </p>
+          </div>
+        {% endif %}
+
+        <button type="button" data-punch-btn
+                class="flex min-h-[72px] w-full select-none items-center justify-center gap-3 rounded-2xl px-6 text-xl font-bold text-white shadow-lg transition active:scale-[.98] disabled:opacity-60
+                       {% if next_type == EntryType.IN %}bg-emerald-600 shadow-emerald-200 hover:bg-emerald-700{% else %}bg-rose-600 shadow-rose-200 hover:bg-rose-700{% endif %}">
+          {% if next_type == EntryType.IN %}
+            <svg class="h-7 w-7" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg> Registrar Entrada
+          {% else %}
+            <svg class="h-7 w-7" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg> Registrar Saída
+          {% endif %}
+          <svg class="htmx-indicator h-6 w-6 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" class="opacity-25"/><path d="M4 12a8 8 0 018-8" stroke="currentColor" stroke-width="4" class="opacity-75"/></svg>
+        </button>
+        <p data-geo-status aria-live="polite" class="min-h-5 text-center text-sm text-slate-500"></p>
+
+        {# Camera: the native input is visually hidden, the label is the big button. #}
+        <div>
+          <input id="punch-photo" type="file" name="photo" accept="image/*" capture="user" class="sr-only" data-photo-input {% if job.company.require_photo %}required aria-required="true"{% endif %}>
+          <label for="punch-photo" data-photo-label class="btn btn-outline w-full cursor-pointer {% if job.company.require_photo %}border-amber-300{% endif %}">
+            <svg class="h-6 w-6 text-indigo-600" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8a2 2 0 012-2h2l1.5-2h7L17 6h2a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2z" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.5"/></svg>
+            <span data-photo-text-empty>Tirar foto {% if job.company.require_photo %}<span class="font-normal text-amber-700">(obrigatória)</span>{% else %}<span class="font-normal text-slate-400">(opcional)</span>{% endif %}</span>
+            <span data-photo-text-filled class="hidden">Tirar outra foto</span>
+          </label>
+          <div data-photo-preview-wrap class="mt-3 hidden items-center gap-3 rounded-xl bg-slate-50 p-2">
+            <img data-photo-preview alt="Pré-visualização da foto" class="h-20 w-20 rounded-lg object-cover">
+            <span class="flex-1 text-sm text-slate-600">Foto pronta para envio</span>
+            <button type="button" data-photo-clear class="btn btn-danger">Remover</button>
+          </div>
+        </div>
+
+        <div>
+          <label for="punch-notes" class="sr-only">Observação</label>
+          <input id="punch-notes" type="text" name="notes" maxlength="255" placeholder="Observação (opcional)" class="input" enterkeyhint="done">
+        </div>
+
+        <label class="flex min-h-12 cursor-pointer items-center gap-3 rounded-xl bg-slate-50 px-3 py-2 text-base {% if not user_has_email %}opacity-60{% endif %}">
+          <input type="checkbox" name="send_copy" value="1" class="checkbox" {% if send_copy and user_has_email %}checked{% endif %} {% if not user_has_email %}disabled{% endif %}>
+          <span class="leading-tight">
+            Enviar cópia do comprovante para meu e-mail
+            {% if not user_has_email %}<span class="block text-xs text-slate-500">Cadastre um e-mail no seu perfil para usar.</span>{% endif %}
+          </span>
+        </label>
+        {% if job.company.audit_email %}
+          <p class="text-center text-xs text-slate-400">A empresa recebe uma cópia de auditoria em cada batida.</p>
+        {% endif %}
+      </form>
+    </section>
+
+    {# ---------------- Today ---------------- #}
+    <section class="card p-4 sm:p-6 md:col-span-3">
+      <div class="mb-3 flex items-center justify-between gap-2">
+        <h2 class="font-semibold">Hoje</h2>
+        <button type="button"
+                hx-get="{% url 'timesheet:punch_area' %}?job={{ job.pk }}&show_cancelled={{ show_cancelled|yesno:'0,1' }}"
+                hx-target="#punch-area" hx-swap="outerHTML"
+                class="-mr-2 inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-slate-500 hover:bg-slate-100"
+                aria-pressed="{{ show_cancelled|yesno:'true,false' }}">
+          <span class="inline-block h-4 w-7 rounded-full p-0.5 transition {% if show_cancelled %}bg-indigo-600{% else %}bg-slate-300{% endif %}">
+            <span class="block h-3 w-3 rounded-full bg-white transition {% if show_cancelled %}translate-x-3{% endif %}"></span>
+          </span>
+          Mostrar anulados
+        </button>
+      </div>
+      <dl class="mb-4 grid grid-cols-3 gap-2 text-center sm:gap-3">
+        <div class="rounded-xl bg-slate-50 px-1 py-3">
+          <dt class="text-xs text-slate-500">Trabalhado</dt>
+          <dd class="text-lg font-semibold tabular-nums sm:text-xl">{{ today.worked|hm }}</dd>
+        </div>
+        <div class="rounded-xl bg-slate-50 px-1 py-3">
+          <dt class="text-xs text-slate-500">Meta</dt>
+          <dd class="text-lg font-semibold tabular-nums sm:text-xl">{{ today.expected|hm }}</dd>
+        </div>
+        <div class="rounded-xl bg-slate-50 px-1 py-3">
+          <dt class="text-xs text-slate-500">Saldo</dt>
+          <dd class="text-lg font-semibold tabular-nums sm:text-xl {{ today.balance|balance_class }}">{{ today.balance|signed_hm }}</dd>
+        </div>
+      </dl>
+
+      {% if today.entries %}
+        <ol class="divide-y divide-slate-100">
+          {% for e in today.entries %}
+            <li class="flex min-h-12 items-center justify-between gap-2 py-1.5 text-sm {% if e.is_cancelled %}text-slate-400{% endif %}"
+                {% if e.is_cancelled %}title="Anulado em {{ e.cancelled_at|date:'d/m H:i' }}{% if e.cancellation_reason %}: {{ e.cancellation_reason }}{% endif %}"{% endif %}>
+              <span class="flex min-w-0 items-center gap-2 {% if e.is_cancelled %}line-through decoration-slate-400{% endif %}">
+                <span class="inline-flex w-16 shrink-0 justify-center rounded-md px-2 py-1 text-xs font-semibold
+                  {% if e.is_cancelled %}bg-slate-100 text-slate-400{% elif e.entry_type == 'IN' %}bg-emerald-100 text-emerald-700{% else %}bg-rose-100 text-rose-700{% endif %}">{{ e.get_entry_type_display }}</span>
+                <span class="font-mono text-base tabular-nums">{{ e.timestamp|date:"H:i:s" }}</span>
+                {% if e.is_manual_time %}<span class="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-amber-800" title="Horário informado manualmente. Enviado às {{ e.recorded_at|date:'d/m/Y H:i:s' }}">manual</span>{% endif %}
+                {% if e.notes %}<span class="truncate text-slate-500">· {{ e.notes }}</span>{% endif %}
+              </span>
+              <span class="flex shrink-0 items-center">
+                {% if e.is_cancelled %}
+                  <span class="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-600 no-underline">Anulado</span>
+                {% else %}
+                  {% if e.has_location %}<a href="{{ e.maps_url }}" target="_blank" rel="noopener" class="inline-flex h-11 w-11 items-center justify-center rounded-lg text-lg hover:bg-slate-100" aria-label="Ver no mapa">📍</a>{% endif %}
+                  {% if e.photo %}<a href="{% url 'timesheet:entry_photo' e.pk %}" target="_blank" class="inline-flex h-11 w-11 items-center justify-center rounded-lg text-lg hover:bg-slate-100" aria-label="Ver foto">📷</a>{% endif %}
+                  <span class="hidden font-mono text-xs text-slate-400 sm:inline" title="{{ e.audit_hash }}">{{ e.audit_hash|slice:":8" }}</span>
+                  {% if can_cancel %}
+                    <button type="button"
+                            hx-post="{% url 'timesheet:entry_cancel' e.pk %}"
+                            hx-confirm="Tem certeza que deseja anular este registro de ponto?"
+                            hx-vals='js:{source: "dashboard", reason: askCancelReason()}'
+                            hx-target="#punch-area" hx-swap="outerHTML"
+                            class="inline-flex h-11 w-11 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                            aria-label="Anular registro das {{ e.timestamp|date:'H:i' }}" title="Excluir/Anular">
+                      <svg class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 002 2h6a2 2 0 002-2l1-12M9 7V5a1 1 0 011-1h4a1 1 0 011 1v2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    </button>
+                  {% endif %}
+                {% endif %}
+              </span>
+            </li>
+          {% endfor %}
+        </ol>
+      {% else %}
+        <p class="py-6 text-center text-sm text-slate-400">Nenhum registro hoje.</p>
+      {% endif %}
+    </section>
+  </div>
+
+  {# ---------------- Month ---------------- #}
+  <section class="card overflow-hidden">
+    <div class="border-b border-slate-100 p-4 sm:px-6">
+      <div class="flex items-center justify-between gap-3">
+        <h2 class="font-semibold">{{ month_ref|date:"F \d\e Y"|capfirst }}</h2>
+        <a href="{% url 'timesheet:job_report' job.pk %}" class="btn btn-ghost -mr-2 text-indigo-600">Relatório →</a>
+      </div>
+      <dl class="mt-2 grid grid-cols-3 gap-2 text-sm">
+        <div><dt class="text-xs text-slate-500">Trabalhado</dt><dd class="font-semibold tabular-nums">{{ month_totals.worked|hm }}</dd></div>
+        <div><dt class="text-xs text-slate-500">Meta</dt><dd class="font-semibold tabular-nums">{{ month_totals.expected|hm }}</dd></div>
+        <div><dt class="text-xs text-slate-500">Banco de horas</dt><dd class="font-semibold tabular-nums {{ month_totals.balance|balance_class }}">{{ month_totals.balance|signed_hm }}</dd></div>
+      </dl>
+    </div>
+
+    {# Mobile: stacked rows #}
+    <ul class="divide-y divide-slate-100 md:hidden">
+      {% for row in month_rows %}
+        <li class="flex items-center gap-3 px-4 py-3 {% if row.is_today %}bg-indigo-50/60{% endif %} {% if not row.is_workday and not row.worked %}text-slate-400{% endif %}">
+          <div class="w-12 shrink-0 text-center leading-tight">
+            <div class="text-lg font-semibold tabular-nums">{{ row.date|date:"d" }}</div>
+            <div class="text-[11px] uppercase text-slate-400">{{ row.weekday_label|slice:":3" }}</div>
+          </div>
+          <div class="min-w-0 flex-1">
+            <div class="truncate font-mono text-xs">
+              {% for e in row.entries %}<span class="{% if e.is_cancelled %}text-slate-400 line-through{% elif e.entry_type == 'IN' %}text-emerald-700{% else %}text-rose-700{% endif %}"{% if e.is_cancelled %} title="Anulado"{% endif %}>{{ e.timestamp|date:"H:i" }}</span>{% if e.is_manual_time %}<span class="text-amber-600" title="Informado manualmente (enviado às {{ e.recorded_at|date:'d/m H:i' }})">✎</span>{% endif %}{% if not forloop.last %} · {% endif %}{% empty %}<span class="text-slate-300">sem registros</span>{% endfor %}
+            </div>
+            <div class="text-xs text-slate-500">{{ row.worked|hm }} de {{ row.expected|hm }}</div>
+          </div>
+          <div class="shrink-0 text-right font-semibold tabular-nums {{ row.balance|balance_class }}">{{ row.balance|signed_hm }}</div>
+        </li>
+      {% endfor %}
+    </ul>
+
+    {# Desktop: table #}
+    <div class="hidden overflow-x-auto md:block">
+      <table class="w-full text-sm">
+        <thead class="text-left text-xs uppercase text-slate-400">
+          <tr><th class="px-6 py-2">Dia</th><th class="px-3 py-2">Registros</th><th class="px-3 py-2 text-right">Trabalhado</th><th class="px-3 py-2 text-right">Meta</th><th class="px-6 py-2 text-right">Saldo</th></tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+          {% for row in month_rows %}
+            <tr class="{% if not row.is_workday and not row.worked %}text-slate-400{% endif %} {% if row.is_today %}bg-indigo-50/50{% endif %}">
+              <td class="whitespace-nowrap px-6 py-2">{{ row.date|date:"d/m" }} <span class="text-xs text-slate-400">{{ row.weekday_label|slice:":3" }}</span></td>
+              <td class="px-3 py-2 font-mono text-xs">
+                {% for e in row.entries %}<span class="{% if e.is_cancelled %}text-slate-400 line-through{% elif e.entry_type == 'IN' %}text-emerald-700{% else %}text-rose-700{% endif %}"{% if e.is_cancelled %} title="Anulado"{% endif %}>{{ e.timestamp|date:"H:i" }}</span>{% if e.is_manual_time %}<span class="text-amber-600" title="Informado manualmente (enviado às {{ e.recorded_at|date:'d/m H:i' }})">✎</span>{% endif %}{% if not forloop.last %} · {% endif %}{% empty %}—{% endfor %}
+              </td>
+              <td class="px-3 py-2 text-right tabular-nums">{{ row.worked|hm }}</td>
+              <td class="px-3 py-2 text-right tabular-nums">{{ row.expected|hm }}</td>
+              <td class="px-6 py-2 text-right font-medium tabular-nums {{ row.balance|balance_class }}">{{ row.balance|signed_hm }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>

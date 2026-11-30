@@ -1,0 +1,201 @@
+{% extends "base.html" %}
+{% block title %}Ponto · {% endblock %}
+{% block content %}
+  {% if pending_count %}
+    <div class="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+      Você tem {{ pending_count }} solicitação{{ pending_count|pluralize:"ões" }} aguardando aprovação.
+    </div>
+  {% endif %}
+
+  {% if job %}
+    {% include "timesheet/partials/punch_area.html" %}
+  {% else %}
+    <div class="card border-dashed p-8 text-center sm:p-10">
+      <div class="mb-3 text-4xl">🏢</div>
+      <h1 class="text-lg font-semibold">Nenhum vínculo ativo</h1>
+      <p class="mx-auto mt-1 max-w-md text-sm text-slate-500">
+        Crie sua própria empresa (ideal para uso pessoal/PJ) ou solicite entrada em uma empresa existente usando o código de convite.
+      </p>
+      <a href="{% url 'timesheet:jobs' %}" class="btn btn-primary mt-5 w-full sm:w-auto">Gerenciar vínculos</a>
+    </div>
+  {% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  // Browser clock (display only — the official time is set by the server).
+  function pad(n) { return String(n).padStart(2, "0"); }
+  function toLocalInputValue(d) {
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + "T" + pad(d.getHours()) + ":" + pad(d.getMinutes());
+  }
+
+  function tick() {
+    var date = new Date();
+    var now = date.toLocaleTimeString("pt-BR");
+    document.querySelectorAll("[data-clock]").forEach(function (el) { el.textContent = now; });
+    // Manual time field follows the device clock until the user edits it.
+    document.querySelectorAll("[data-manual-time-input]").forEach(function (input) {
+      if (!input.dataset.dirty) input.value = toLocalInputValue(date);
+    });
+  }
+  setInterval(tick, 1000); tick();
+  document.body.addEventListener("htmx:afterSwap", tick);
+
+  // ---- Manual time ---------------------------------------------------------
+  function manualDiffMinutes(input) {
+    if (!input.value) return 0;
+    return Math.round((new Date(input.value).getTime() - Date.now()) / 60000);
+  }
+  function setManualDirty(input, dirty) {
+    var box = input.closest("[data-manual-time]");
+    var reset = box.querySelector("[data-manual-time-reset]");
+    if (dirty) { input.dataset.dirty = "1"; } else { delete input.dataset.dirty; }
+    reset.classList.toggle("hidden", !dirty);
+    box.classList.toggle("border-amber-300", dirty);
+    box.classList.toggle("bg-amber-50", dirty);
+    tick();
+  }
+  document.addEventListener("input", function (ev) {
+    if (ev.target.matches("[data-manual-time-input]")) setManualDirty(ev.target, true);
+  });
+  document.addEventListener("click", function (ev) {
+    var reset = ev.target.closest("[data-manual-time-reset]");
+    if (reset) setManualDirty(reset.closest("[data-manual-time]").querySelector("[data-manual-time-input]"), false);
+  });
+
+  /** Fills the hidden ISO field. Returns an error message when the device clock already shows it is out of tolerance. */
+  function prepareManualTime(form) {
+    var input = form.querySelector("[data-manual-time-input]");
+    var hidden = form.elements.custom_timestamp;
+    if (!input || !hidden) return null;
+    hidden.value = "";
+    if (!input.dataset.dirty || !input.value) return null;  // untouched -> server time
+    var tolerance = parseInt(input.dataset.tolerance || "0", 10);
+    var diff = Math.abs(manualDiffMinutes(input));
+    if (tolerance > 0 && diff > tolerance) {
+      return "O horário informado está " + diff + " min distante de agora; a empresa aceita até " + tolerance + " min.";
+    }
+    hidden.value = new Date(input.value).toISOString();  // device local -> UTC, server-side timezone agnostic
+    return null;
+  }
+
+  function setBusy(form, busy) {
+    var btn = form.querySelector("[data-punch-btn]");
+    if (btn) btn.disabled = busy;
+  }
+
+  function setStatus(form, text, isError) {
+    var status = form.querySelector("[data-geo-status]");
+    status.textContent = text;
+    status.classList.toggle("text-rose-600", !!isError);
+    status.classList.toggle("font-medium", !!isError);
+    status.classList.toggle("text-slate-500", !isError);
+  }
+
+  var GEO_ERRORS = {
+    1: "a permissão de localização foi negada",
+    2: "o dispositivo não conseguiu determinar a posição",
+    3: "o GPS demorou demais para responder"
+  };
+
+  // Capture GPS before sending; the form is posted by htmx on the custom "punch" event.
+  //   * company does NOT require location -> best effort: any failure still sends the punch.
+  //   * company requires location         -> failure blocks the punch and tells the user how to fix it.
+  document.addEventListener("click", function (ev) {
+    var btn = ev.target.closest("[data-punch-btn]");
+    if (!btn || btn.disabled) return;
+    var form = btn.closest("form");
+    var requireLocation = form.dataset.requireLocation === "1";
+    var requirePhoto = form.dataset.requirePhoto === "1";
+    var photoInput = form.querySelector("[data-photo-input]");
+
+    if (requirePhoto && !(photoInput.files && photoInput.files.length)) {
+      setStatus(form, "Esta empresa exige foto. Toque em “Tirar foto” antes de registrar.", true);
+      form.querySelector("[data-photo-label]").scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+
+    var manualError = prepareManualTime(form);
+    if (manualError) {
+      setStatus(form, manualError, true);
+      return;
+    }
+
+    var send = function () { htmx.trigger(form, "punch"); };
+    var blockForLocation = function (reason) {
+      setBusy(form, false);
+      var msg = "Esta empresa exige localização (" + reason + "). Ative o GPS e permita o acesso à " +
+                "localização para este site nas configurações do navegador, depois toque novamente.";
+      setStatus(form, msg, true);
+      alert(msg);
+    };
+
+    setBusy(form, true);
+    if (navigator.vibrate) navigator.vibrate(15);
+    form.elements.latitude.value = "";
+    form.elements.longitude.value = "";
+
+    if (!("geolocation" in navigator) || !window.isSecureContext) {
+      if (requireLocation) return blockForLocation("geolocalização indisponível neste navegador ou sem HTTPS");
+      setStatus(form, "Geolocalização indisponível. Registrando sem GPS…");
+      return send();
+    }
+
+    setStatus(form, "Obtendo localização…");
+    navigator.geolocation.getCurrentPosition(function (pos) {
+      form.elements.latitude.value = pos.coords.latitude.toFixed(6);
+      form.elements.longitude.value = pos.coords.longitude.toFixed(6);
+      setStatus(form, "Localização obtida (±" + Math.round(pos.coords.accuracy) + " m). Enviando…");
+      send();
+    }, function (err) {
+      var reason = GEO_ERRORS[err.code] || err.message;
+      if (requireLocation) return blockForLocation(reason);
+      setStatus(form, "Sem localização (" + reason + "). Registrando assim mesmo…");
+      send();
+    }, {
+      enableHighAccuracy: true,
+      // Optional GPS must never hold the punch for long; required GPS gets more time to get a fix.
+      timeout: requireLocation ? 20000 : 8000,
+      maximumAge: requireLocation ? 0 : 60000
+    });
+  });
+
+  // Camera button: show a preview and let the user remove the photo.
+  function resetPhoto(input) {
+    var form = input.form;
+    var wrap = form.querySelector("[data-photo-preview-wrap]");
+    var file = input.files && input.files[0];
+    form.querySelector("[data-photo-text-empty]").classList.toggle("hidden", !!file);
+    form.querySelector("[data-photo-text-filled]").classList.toggle("hidden", !file);
+    if (file) {
+      form.querySelector("[data-photo-preview]").src = URL.createObjectURL(file);
+      wrap.classList.remove("hidden"); wrap.classList.add("flex");
+      setStatus(form, "");
+    } else {
+      wrap.classList.add("hidden"); wrap.classList.remove("flex");
+    }
+  }
+  document.addEventListener("change", function (ev) {
+    if (ev.target.matches("[data-photo-input]")) resetPhoto(ev.target);
+  });
+  document.addEventListener("click", function (ev) {
+    var clear = ev.target.closest("[data-photo-clear]");
+    if (!clear) return;
+    var input = clear.form.querySelector("[data-photo-input]");
+    input.value = "";
+    resetPhoto(input);
+  });
+
+  // Re-enable the button if the request fails.
+  document.body.addEventListener("htmx:afterRequest", function (ev) {
+    if (ev.detail.successful) return;
+    var form = ev.detail.elt.closest && ev.detail.elt.closest("form");
+    if (!form) return;
+    setBusy(form, false);
+    var status = form.querySelector("[data-geo-status]");
+    if (status) status.textContent = "Falha ao registrar. Verifique sua conexão e tente novamente.";
+  });
+})();
+</script>
+{% endblock %}

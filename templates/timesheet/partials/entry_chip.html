@@ -1,0 +1,22 @@
+{# One punch as a chip (report). Vars: e, can_cancel, seconds (bool: show seconds) #}
+<span class="inline-flex min-h-9 items-center gap-1 rounded-lg border px-2 font-mono text-xs md:min-h-0 md:rounded-md md:px-1.5 md:py-0.5
+  {% if e.is_cancelled %}border-slate-200 bg-slate-50 text-slate-400{% elif e.entry_type == 'IN' %}border-emerald-200 bg-emerald-50 text-emerald-800{% else %}border-rose-200 bg-rose-50 text-rose-800{% endif %}"
+  title="{{ e.get_entry_type_display }}{% if e.is_manual_time %} · manual, enviado às {{ e.recorded_at|date:'d/m/Y H:i:s' }}{% endif %}{% if e.is_cancelled %} · ANULADO em {{ e.cancelled_at|date:'d/m/Y H:i' }}{% if e.cancelled_by %} por {{ e.cancelled_by.get_full_name|default:e.cancelled_by.username }}{% endif %}{% if e.cancellation_reason %}: {{ e.cancellation_reason }}{% endif %}{% endif %} · SHA-256 {{ e.audit_hash }}{% if e.notes %} · {{ e.notes }}{% endif %}">
+  <span class="{% if e.is_cancelled %}line-through{% endif %}">{% if seconds %}{{ e.timestamp|date:"H:i:s" }}{% else %}{{ e.timestamp|date:"H:i" }}{% endif %}</span>
+  {% if e.is_manual_time %}<span class="text-amber-600">✎</span>{% endif %}
+  {% if e.is_cancelled %}
+    <span class="rounded bg-slate-200 px-1 font-sans text-[10px] font-semibold uppercase text-slate-600">Anulado</span>
+  {% else %}
+    {% if e.has_location %}<a href="{{ e.maps_url }}" target="_blank" rel="noopener" class="px-0.5" aria-label="Mapa">📍</a>{% endif %}
+    {% if e.photo %}<a href="{% url 'timesheet:entry_photo' e.pk %}" target="_blank" class="px-0.5" aria-label="Foto">📷</a>{% endif %}
+  {% endif %}
+  {% if e.hash_ok %}<span class="text-emerald-600" title="Hash confere">✓</span>{% else %}<span class="text-rose-600" title="Hash NÃO confere">⚠</span>{% endif %}
+  {% if can_cancel and not e.is_cancelled %}
+    <button type="button"
+            hx-post="{% url 'timesheet:entry_cancel' e.pk %}"
+            hx-confirm="Tem certeza que deseja anular este registro de ponto?"
+            hx-vals='js:{source: "report", reason: askCancelReason()}'
+            class="-mr-1 inline-flex h-8 w-8 items-center justify-center rounded text-slate-400 hover:bg-rose-100 hover:text-rose-600 md:h-5 md:w-5"
+            aria-label="Anular registro das {{ e.timestamp|date:'H:i' }}" title="Excluir/Anular">✕</button>
+  {% endif %}
+</span>

@@ -1,0 +1,23 @@
+{% autoescape off %}COMPROVANTE DE REGISTRO DE PONTO — {{ APP_NAME }}
+
+Empresa:        {{ company.name }}{% if company.cnpj %} (CNPJ {{ company.cnpj }}){% endif %}
+Colaborador:    {{ employee_name }}{% if employee.email %} <{{ employee.email }}>{% endif %}
+Tipo:           {{ entry.get_entry_type_display }}
+{% if entry.is_manual_time %}*** HORÁRIO INFORMADO MANUALMENTE PELO COLABORADOR ***
+{% endif %}Horário registrado: {{ local_timestamp|date:"d/m/Y H:i:s" }} ({{ timezone_name }}){% if entry.is_manual_time %} [manual]{% endif %}
+Registrado (UTC):   {{ utc_timestamp }}
+Recebido pelo servidor: {{ local_recorded_at|date:"d/m/Y H:i:s" }} ({{ timezone_name }})
+Recebido (UTC):     {{ utc_recorded_at }}{% if entry.is_manual_time %}
+Diferença:          {{ entry.manual_offset_minutes }} min em relação ao envio{% endif %}
+Coordenadas:    {% if entry.has_location %}{{ entry.latitude }}, {{ entry.longitude }}
+Mapa:           {{ entry.maps_url }}{% else %}não informadas{% endif %}
+Foto:           {% if entry.photo %}anexada{% else %}não enviada{% endif %}{% if entry.notes %}
+Observação:     {{ entry.notes }}{% endif %}
+
+Registro nº {{ entry.pk }}
+Hash de auditoria (SHA-256):
+{{ entry.audit_hash }}
+
+Este e-mail é uma prova externa e imutável do registro. Guarde-o: o hash acima
+permite verificar que o registro não foi alterado no sistema depois do envio.
+{% endautoescape %}

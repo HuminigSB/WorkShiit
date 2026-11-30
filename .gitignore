@@ -1,0 +1,43 @@
+# ---- Segredos / configuração local ----
+.env
+.env.*
+!.env.example
+
+# ---- Ambientes virtuais ----
+.venv/
+venv/
+env/
+ENV/
+
+# ---- Banco local ----
+db.sqlite3
+*.sqlite3
+*.sqlite3-journal
+
+# ---- Uploads e estáticos gerados ----
+media/
+staticfiles/
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ---- Logs ----
+*.log
+
+# ---- SO / IDE ----
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.cursor/
+.claude/

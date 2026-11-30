@@ -1,0 +1,21 @@
+{% autoescape off %}REGISTRO DE PONTO ANULADO — {{ APP_NAME }}
+
+O registro abaixo foi ANULADO. Ele continua no sistema (não foi apagado),
+mas deixou de contar nas horas trabalhadas e no banco de horas.
+
+Empresa:        {{ company.name }}{% if company.cnpj %} (CNPJ {{ company.cnpj }}){% endif %}
+Colaborador:    {{ employee_name }}
+
+--- Registro original ---
+Registro nº:    {{ entry.pk }}
+Tipo:           {{ entry.get_entry_type_display }}
+Horário registrado: {{ local_timestamp|date:"d/m/Y H:i:s" }} ({{ timezone_name }}){% if entry.is_manual_time %} [manual]{% endif %}
+Recebido pelo servidor: {{ local_recorded_at|date:"d/m/Y H:i:s" }}
+Hash de auditoria (SHA-256):
+{{ entry.audit_hash }}
+
+--- Anulação ---
+Anulado em:     {{ local_cancelled_at|date:"d/m/Y H:i:s" }} ({{ timezone_name }}) / {{ utc_cancelled_at }}
+Anulado por:    {{ cancelled_by_name }}
+Motivo:         {{ entry.cancellation_reason|default:"não informado" }}
+{% endautoescape %}

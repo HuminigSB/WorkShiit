@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% load timesheet_extras %}
+{% block title %}{{ company.name }} · {% endblock %}
+{% block content %}
+<div class="mb-4 md:mb-6 md:flex md:items-end md:justify-between md:gap-4">
+  <div class="mb-4 md:mb-0">
+    <a href="{% url 'timesheet:jobs' %}" class="inline-flex min-h-11 items-center text-sm text-slate-500 hover:underline">← Vínculos</a>
+    <h1 class="text-2xl font-semibold tracking-tight">{{ company.name }}</h1>
+    <p class="text-sm text-slate-500">{{ company.cnpj|default:"CNPJ não informado" }}</p>
+  </div>
+  <div class="rounded-2xl border border-indigo-200 bg-indigo-50 p-4 text-center md:px-5 md:py-3">
+    <p class="text-xs font-medium uppercase tracking-wide text-indigo-500">Código de convite</p>
+    <p class="my-1 font-mono text-3xl font-bold tracking-[.25em] text-indigo-800 md:text-2xl">{{ company.invite_code }}</p>
+    <div class="grid grid-cols-2 gap-2">
+      <button type="button" data-copy="{{ company.invite_code }}" data-share-title="{{ company.name }}"
+              class="btn bg-white text-indigo-700 shadow-sm hover:bg-indigo-100">Compartilhar</button>
+      <form method="post" action="{% url 'timesheet:company_regenerate_code' company.pk %}" onsubmit="return confirm('Gerar um novo código? O código atual deixará de funcionar.');">
+        {% csrf_token %}
+        <button class="btn btn-ghost w-full text-indigo-700">Novo código</button>
+      </form>
+    </div>
+  </div>
+</div>
+
+<div class="grid grid-cols-1 gap-4 lg:grid-cols-3 lg:gap-6">
+  <div class="space-y-4 lg:col-span-2 lg:space-y-6">
+    <section class="card">
+      <h2 class="border-b border-slate-100 px-4 py-3 font-semibold sm:px-6 sm:py-4">Solicitações pendentes</h2>
+      <div class="divide-y divide-slate-100">
+        {% for job in pending %}
+          {% include "timesheet/partials/pending_row.html" %}
+        {% empty %}
+          <p class="px-4 py-6 text-center text-sm text-slate-400">Nenhuma solicitação pendente.</p>
+        {% endfor %}
+      </div>
+    </section>
+
+    <section class="card">
+      <h2 class="border-b border-slate-100 px-4 py-3 font-semibold sm:px-6 sm:py-4">Equipe ativa</h2>
+      <ul class="divide-y divide-slate-100">
+        {% for job in members %}
+          <li class="p-4 sm:px-6">
+            <div class="flex items-start justify-between gap-3">
+              <div class="min-w-0">
+                <p class="font-medium">{{ job.user.get_full_name|default:job.user.username }}
+                  {% if job.is_owner %}<span class="ml-1 rounded bg-indigo-100 px-1.5 py-0.5 text-xs text-indigo-700">Proprietário</span>{% endif %}
+                </p>
+                <p class="truncate text-sm text-slate-500">{{ job.role_title|default:"—" }} · {{ job.user.email|default:"sem e-mail" }}</p>
+              </div>
+              <span class="shrink-0 text-sm font-semibold tabular-nums">{{ job.weekly_minutes|hm }}<span class="font-normal text-slate-400">/sem</span></span>
+            </div>
+            {# Weekly schedule: 7 compact cells, wraps nothing, fits 360px #}
+            <div class="mt-3 grid grid-cols-7 gap-1 text-center">
+              {% for label, minutes in job.schedule %}
+                <div class="rounded-lg py-1 {% if minutes %}bg-slate-50{% else %}bg-white text-slate-300{% endif %}">
+                  <div class="text-[10px] uppercase text-slate-400">{{ label|slice:":3" }}</div>
+                  <div class="font-mono text-xs">{{ minutes|hm }}</div>
+                </div>
+              {% endfor %}
+            </div>
+            <div class="mt-3 grid grid-cols-2 gap-2 sm:flex sm:justify-end">
+              <a href="{% url 'timesheet:job_schedule' job.pk %}" class="btn btn-outline">Jornada</a>
+              <a href="{% url 'timesheet:job_report' job.pk %}" class="btn btn-outline">Relatório</a>
+              {% if job.user_id != user.pk %}
+                <form method="post" action="{% url 'timesheet:job_archive' job.pk %}" class="col-span-2"
+                      onsubmit="return confirm('Encerrar o vínculo de {{ job.user.get_full_name|default:job.user.username|escapejs }}? O histórico será mantido.');">
+                  {% csrf_token %}
+                  <input type="hidden" name="next" value="{{ request.path }}">
+                  <button class="btn btn-danger w-full">Encerrar vínculo</button>
+                </form>
+              {% endif %}
+            </div>
+          </li>
+        {% endfor %}
+      </ul>
+    </section>
+
+    {% if history %}
+      <section class="card">
+        <h2 class="border-b border-slate-100 px-4 py-3 font-semibold sm:px-6 sm:py-4">Histórico</h2>
+        <ul class="divide-y divide-slate-100">
+          {% for job in history %}
+            <li class="flex items-center justify-between gap-3 p-4 sm:px-6">
+              <div class="min-w-0">
+                <p class="truncate font-medium">{{ job.user.get_full_name|default:job.user.username }}</p>
+                <p class="text-sm text-slate-500">{{ job.get_status_display }} · {{ job.start_date|date:"d/m/Y" }} – {{ job.end_date|date:"d/m/Y"|default:"—" }}</p>
+              </div>
+              {% if job.status == 'ARCHIVED' %}<a href="{% url 'timesheet:job_report' job.pk %}" class="btn btn-ghost shrink-0 text-indigo-600">Relatório</a>{% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+      </section>
+    {% endif %}
+  </div>
+
+  <section class="card h-fit p-4 sm:p-6">
+    <h2 class="mb-4 font-semibold">Dados da empresa</h2>
+    <form method="post" class="space-y-3">
+      {% csrf_token %}
+      {% include "partials/field.html" with field=form.name %}
+      {% include "partials/field.html" with field=form.cnpj %}
+      {% include "partials/field.html" with field=form.audit_email %}
+      {% include "timesheet/partials/company_policy_fields.html" with fields=policy_fields %}
+      <button class="btn btn-primary w-full lg:w-auto">Salvar</button>
+    </form>
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+document.addEventListener("click", function (ev) {
+  var btn = ev.target.closest("[data-copy]");
+  if (!btn) return;
+  var code = btn.dataset.copy;
+  var text = "Código de convite para " + btn.dataset.shareTitle + ": " + code;
+  if (navigator.share) {
+    navigator.share({ title: btn.dataset.shareTitle, text: text }).catch(function () {});
+  } else if (navigator.clipboard) {
+    navigator.clipboard.writeText(code).then(function () { btn.textContent = "Copiado!"; });
+  }
+});
+</script>
+{% endblock %}

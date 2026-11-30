@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Entrar · {% endblock %}
+{% block content %}
+<div class="mx-auto max-w-sm pt-2 sm:pt-8">
+  <div class="card p-5 sm:p-6">
+    <h1 class="mb-1 text-xl font-semibold">Entrar</h1>
+    <p class="mb-6 text-sm text-slate-500">Acesse para registrar seu ponto.</p>
+    <form method="post" class="space-y-4">
+      {% csrf_token %}
+      {% if form.non_field_errors %}
+        <div role="alert" class="rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-700">Usuário ou senha inválidos.</div>
+      {% endif %}
+      <div class="space-y-1.5">
+        <label for="id_username" class="label">Usuário</label>
+        <input id="id_username" name="username" class="input" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required
+               value="{{ form.username.value|default:'' }}">
+      </div>
+      <div class="space-y-1.5">
+        <label for="id_password" class="label">Senha</label>
+        <input id="id_password" type="password" name="password" class="input" autocomplete="current-password" required>
+      </div>
+      <input type="hidden" name="next" value="{{ next }}">
+      <button class="btn btn-primary w-full">Entrar</button>
+    </form>
+    <p class="mt-6 text-center text-sm text-slate-500">
+      Não tem conta? <a href="{% url 'signup' %}" class="inline-flex min-h-11 items-center font-medium text-indigo-600 hover:underline">Cadastre-se</a>
+    </p>
+  </div>
+</div>
+{% endblock %}

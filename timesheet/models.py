@@ -1,0 +1,360 @@
+import hashlib
+import hmac
+import secrets
+import string
+from datetime import date, timezone as dt_timezone
+from decimal import Decimal
+
+from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.core.validators import MaxValueValidator, MinValueValidator
+from django.db import models, transaction
+from django.db.models import Q
+from django.utils import timezone
+
+INVITE_CODE_ALPHABET = string.ascii_uppercase + string.digits
+INVITE_CODE_LENGTH = 8
+
+DAY_MINUTES_VALIDATORS = [MinValueValidator(0), MaxValueValidator(24 * 60)]
+
+
+def generate_invite_code() -> str:
+    return "".join(secrets.choice(INVITE_CODE_ALPHABET) for _ in range(INVITE_CODE_LENGTH))
+
+
+# --------------------------------------------------------------------------- #
+# Company
+# --------------------------------------------------------------------------- #
+class Company(models.Model):
+    name = models.CharField("nome", max_length=200)
+    cnpj = models.CharField("CNPJ", max_length=18, blank=True)
+    audit_email = models.EmailField(
+        "e-mail de auditoria",
+        blank=True,
+        help_text="Recebe uma cópia de cada batida de ponto (comprovante externo).",
+    )
+    require_location = models.BooleanField(
+        default=False,
+        verbose_name="Exigir localização (GPS)",
+        help_text="Bloqueia batidas sem coordenadas GPS.",
+    )
+    require_photo = models.BooleanField(
+        default=False,
+        verbose_name="Exigir foto no registro",
+        help_text="Bloqueia batidas sem foto.",
+    )
+    allow_manual_time = models.BooleanField(
+        default=False,
+        verbose_name="Permitir informar horário manualmente",
+        help_text="O colaborador pode ajustar a data/hora da batida (o horário real de envio fica registrado).",
+    )
+    manual_time_tolerance_minutes = models.PositiveIntegerField(
+        default=0,
+        verbose_name="Tolerância máxima em minutos (0 = sem limite)",
+        help_text="Diferença máxima aceita entre o horário informado e o horário do servidor.",
+    )
+    allow_employee_delete = models.BooleanField(
+        default=True,
+        verbose_name="Permitir que colaborador anule seus próprios pontos",
+        help_text="O proprietário sempre pode anular registros da empresa. A anulação nunca apaga o registro.",
+    )
+    invite_code = models.CharField(
+        "código de convite", max_length=INVITE_CODE_LENGTH, unique=True, editable=False
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="companies_created",
+        verbose_name="criada por",
+    )
+    created_at = models.DateTimeField("criada em", auto_now_add=True)
+
+    class Meta:
+        ordering = ["name"]
+        verbose_name = "empresa"
+        verbose_name_plural = "empresas"
+
+    def __str__(self) -> str:
+        return self.name
+
+    @classmethod
+    def _new_unique_invite_code(cls) -> str:
+        for _ in range(50):
+            code = generate_invite_code()
+            if not cls.objects.filter(invite_code=code).exists():
+                return code
+        raise RuntimeError("Não foi possível gerar um código de convite único.")
+
+    def regenerate_invite_code(self) -> str:
+        self.invite_code = self._new_unique_invite_code()
+        self.save(update_fields=["invite_code"])
+        return self.invite_code
+
+    def save(self, *args, **kwargs):
+        if not self.invite_code:
+            self.invite_code = self._new_unique_invite_code()
+        super().save(*args, **kwargs)
+
+
+# --------------------------------------------------------------------------- #
+# Job (user <-> company contract)
+# --------------------------------------------------------------------------- #
+class JobQuerySet(models.QuerySet):
+    def approved(self):
+        return self.filter(status=Job.Status.APPROVED)
+
+    def owned_by(self, user):
+        """Approved OWNER jobs of `user`."""
+        return self.filter(user=user, role=Job.Role.OWNER, status=Job.Status.APPROVED)
+
+
+class Job(models.Model):
+    class Role(models.TextChoices):
+        OWNER = "OWNER", "Proprietário"
+        EMPLOYEE = "EMPLOYEE", "Colaborador"
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pendente"
+        APPROVED = "APPROVED", "Aprovado"
+        REJECTED = "REJECTED", "Recusado"
+        ARCHIVED = "ARCHIVED", "Encerrado"
+
+    ACTIVE_STATUSES = (Status.PENDING, Status.APPROVED)
+
+    # Index matches date.weekday(): Monday == 0 ... Sunday == 6
+    WEEKDAY_FIELDS = (
+        "monday_minutes",
+        "tuesday_minutes",
+        "wednesday_minutes",
+        "thursday_minutes",
+        "friday_minutes",
+        "saturday_minutes",
+        "sunday_minutes",
+    )
+    WEEKDAY_LABELS = ("Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo")
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="jobs", verbose_name="usuário"
+    )
+    company = models.ForeignKey(
+        Company, on_delete=models.PROTECT, related_name="jobs", verbose_name="empresa"
+    )
+    role = models.CharField("papel", max_length=10, choices=Role.choices, default=Role.EMPLOYEE)
+    status = models.CharField(
+        "situação", max_length=10, choices=Status.choices, default=Status.PENDING, db_index=True
+    )
+    role_title = models.CharField("cargo/função", max_length=120, blank=True)
+    hourly_rate = models.DecimalField(
+        "valor-hora", max_digits=10, decimal_places=2, null=True, blank=True,
+        validators=[MinValueValidator(Decimal("0"))],
+    )
+
+    monday_minutes = models.IntegerField("segunda (min)", default=480, validators=DAY_MINUTES_VALIDATORS)
+    tuesday_minutes = models.IntegerField("terça (min)", default=480, validators=DAY_MINUTES_VALIDATORS)
+    wednesday_minutes = models.IntegerField("quarta (min)", default=480, validators=DAY_MINUTES_VALIDATORS)
+    thursday_minutes = models.IntegerField("quinta (min)", default=480, validators=DAY_MINUTES_VALIDATORS)
+    friday_minutes = models.IntegerField("sexta (min)", default=480, validators=DAY_MINUTES_VALIDATORS)
+    saturday_minutes = models.IntegerField("sábado (min)", default=0, validators=DAY_MINUTES_VALIDATORS)
+    sunday_minutes = models.IntegerField("domingo (min)", default=0, validators=DAY_MINUTES_VALIDATORS)
+
+    start_date = models.DateField("início", auto_now_add=True)
+    end_date = models.DateField("término", null=True, blank=True)
+
+    objects = JobQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["company__name", "-start_date"]
+        verbose_name = "vínculo"
+        verbose_name_plural = "vínculos"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "company"],
+                condition=Q(status__in=["PENDING", "APPROVED"]),
+                name="unique_active_job_per_user_company",
+                violation_error_message="Já existe um vínculo ativo ou pendente com esta empresa.",
+            )
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.user} @ {self.company} ({self.get_status_display()})"
+
+    # ---- schedule helpers ------------------------------------------------- #
+    def get_expected_minutes_for_date(self, day: date) -> int:
+        """Expected workload (minutes) for the weekday of `day`."""
+        return getattr(self, self.WEEKDAY_FIELDS[day.weekday()])
+
+    @property
+    def weekly_minutes(self) -> int:
+        return sum(getattr(self, f) for f in self.WEEKDAY_FIELDS)
+
+    @property
+    def schedule(self) -> list[tuple[str, int]]:
+        return [(label, getattr(self, f)) for label, f in zip(self.WEEKDAY_LABELS, self.WEEKDAY_FIELDS)]
+
+    def is_in_effect_on(self, day: date) -> bool:
+        if self.start_date and day < self.start_date:
+            return False
+        if self.end_date and day > self.end_date:
+            return False
+        return True
+
+    # ---- state helpers ---------------------------------------------------- #
+    @property
+    def is_owner(self) -> bool:
+        return self.role == self.Role.OWNER
+
+    @property
+    def is_approved(self) -> bool:
+        return self.status == self.Status.APPROVED
+
+    def archive(self):
+        self.status = self.Status.ARCHIVED
+        if not self.end_date:
+            self.end_date = timezone.localdate()
+        self.save(update_fields=["status", "end_date"])
+
+
+# --------------------------------------------------------------------------- #
+# TimeEntry (immutable punch)
+# --------------------------------------------------------------------------- #
+class TimeEntryQuerySet(models.QuerySet):
+    def active(self):
+        """Entries that count for worked hours (not cancelled)."""
+        return self.filter(is_cancelled=False)
+
+
+class TimeEntry(models.Model):
+    class EntryType(models.TextChoices):
+        IN = "IN", "Entrada"
+        OUT = "OUT", "Saída"
+
+    # v1: job|type|ts|lat|lon (+photo)                  -> entries created before manual time existed
+    # v2: job|type|ts|recorded|manual|lat|lon (+photo)  -> current
+    CURRENT_HASH_VERSION = 2
+    # Below this difference a "manual" time is treated as the current time.
+    MANUAL_TIME_THRESHOLD_SECONDS = 60
+
+    job = models.ForeignKey(Job, on_delete=models.PROTECT, related_name="entries", verbose_name="vínculo")
+    timestamp = models.DateTimeField(
+        "horário registrado",
+        db_index=True,
+        help_text="Horário que vale para a jornada. Igual a recorded_at, salvo ajuste manual permitido pela empresa.",
+    )
+    recorded_at = models.DateTimeField("recebido pelo servidor em", auto_now_add=True)
+    is_manual_time = models.BooleanField("horário informado manualmente", default=False)
+    entry_type = models.CharField("tipo", max_length=3, choices=EntryType.choices)
+    latitude = models.DecimalField("latitude", max_digits=9, decimal_places=6, null=True, blank=True)
+    longitude = models.DecimalField("longitude", max_digits=9, decimal_places=6, null=True, blank=True)
+    photo = models.ImageField("foto", upload_to="punches/%Y/%m/%d/", blank=True)
+    audit_hash = models.CharField("hash de auditoria (SHA-256)", max_length=64, editable=False, blank=True)
+    audit_hash_version = models.PositiveSmallIntegerField(
+        "versão do hash", default=CURRENT_HASH_VERSION, editable=False
+    )
+    notes = models.CharField("observação", max_length=255, blank=True)
+
+    # Cancellation (soft delete). Not part of audit_hash: the original record and
+    # its hash stay intact; the cancellation is an additional, e-mailed event.
+    is_cancelled = models.BooleanField(default=False, verbose_name="Anulado", db_index=True)
+    cancelled_at = models.DateTimeField("anulado em", null=True, blank=True)
+    cancelled_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="cancelled_entries",
+        verbose_name="anulado por",
+    )
+    cancellation_reason = models.CharField(max_length=255, blank=True, verbose_name="Motivo da anulação")
+
+    objects = TimeEntryQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["timestamp", "pk"]
+        verbose_name = "registro de ponto"
+        verbose_name_plural = "registros de ponto"
+        indexes = [models.Index(fields=["job", "timestamp"], name="timeentry_job_ts_idx")]
+
+    def __str__(self) -> str:
+        return f"{self.get_entry_type_display()} {timezone.localtime(self.timestamp):%d/%m/%Y %H:%M:%S}"
+
+    # ---- immutability ----------------------------------------------------- #
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Registros de ponto são imutáveis e não podem ser alterados.")
+        use_server_time = self.timestamp is None
+        if use_server_time:
+            self.is_manual_time = False
+            self.timestamp = timezone.now()  # placeholder, aligned with recorded_at below
+        self.audit_hash_version = self.CURRENT_HASH_VERSION
+        with transaction.atomic():
+            # `recorded_at` (auto_now_add) and the stored photo only exist after
+            # the insert, so the official time and the hash are finalized next.
+            super().save(*args, **kwargs)
+            if use_server_time:
+                self.timestamp = self.recorded_at
+            self.audit_hash = self.compute_audit_hash()
+            type(self).objects.filter(pk=self.pk).update(timestamp=self.timestamp, audit_hash=self.audit_hash)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Registros de ponto são imutáveis e não podem ser excluídos. Use a anulação.")
+
+    def cancel(self, *, by=None, reason: str = "") -> bool:
+        """
+        Marks the entry as cancelled (the only change ever allowed on a punch).
+        Atomic and idempotent: returns False if it was already cancelled.
+        """
+        now = timezone.now()
+        reason = (reason or "").strip()[:255]
+        updated = type(self).objects.filter(pk=self.pk, is_cancelled=False).update(
+            is_cancelled=True, cancelled_at=now, cancelled_by=by, cancellation_reason=reason
+        )
+        if updated:
+            self.is_cancelled, self.cancelled_at, self.cancelled_by, self.cancellation_reason = True, now, by, reason
+        return bool(updated)
+
+    # ---- audit hash ------------------------------------------------------- #
+    @staticmethod
+    def _fmt_coord(value) -> str:
+        return "" if value is None else f"{Decimal(value):.6f}"
+
+    @staticmethod
+    def _fmt_dt(value) -> str:
+        return value.astimezone(dt_timezone.utc).isoformat(timespec="microseconds")
+
+    def audit_payload(self) -> str:
+        parts = [f"job={self.job_id}", f"type={self.entry_type}", f"ts={self._fmt_dt(self.timestamp)}"]
+        if self.audit_hash_version >= 2:
+            parts += [f"recorded={self._fmt_dt(self.recorded_at)}", f"manual={int(self.is_manual_time)}"]
+        parts += [f"lat={self._fmt_coord(self.latitude)}", f"lon={self._fmt_coord(self.longitude)}"]
+        return "|".join(parts)
+
+    def compute_audit_hash(self) -> str:
+        """SHA-256 over job, type, registered + received times, manual flag, coordinates and photo bytes."""
+        digest = hashlib.sha256(self.audit_payload().encode("utf-8"))
+        if self.photo:
+            with self.photo.open("rb") as fh:
+                for chunk in fh.chunks():
+                    digest.update(chunk)
+        return digest.hexdigest()
+
+    def verify_audit_hash(self) -> bool:
+        try:
+            return bool(self.audit_hash) and hmac.compare_digest(self.audit_hash, self.compute_audit_hash())
+        except (OSError, ValueError):
+            return False
+
+    # ---- convenience ------------------------------------------------------ #
+    @property
+    def manual_offset_minutes(self) -> int:
+        """Registered time minus received time, in minutes (negative = backdated)."""
+        return round((self.timestamp - self.recorded_at).total_seconds() / 60)
+
+    @property
+    def has_location(self) -> bool:
+        return self.latitude is not None and self.longitude is not None
+
+    @property
+    def maps_url(self) -> str:
+        if not self.has_location:
+            return ""
+        return f"https://www.google.com/maps?q={self._fmt_coord(self.latitude)},{self._fmt_coord(self.longitude)}"

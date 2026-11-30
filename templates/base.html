@@ -1,0 +1,126 @@
+{% load static %}<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  {# viewport-fit=cover: content can use the notch area; inputs use 16px text so iOS never auto-zooms. #}
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>{% block title %}{% endblock %}{{ APP_NAME }}</title>
+
+  {# ---- PWA / add to home screen ---- #}
+  <link rel="manifest" href="{% url 'web_manifest' %}">
+  <meta name="theme-color" content="#4f46e5">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="{{ APP_NAME }}">
+  <meta name="application-name" content="{{ APP_NAME }}">
+  <meta name="format-detection" content="telephone=no">
+  <link rel="apple-touch-icon" href="{% static 'icons/apple-touch-icon.png' %}">
+  <link rel="icon" type="image/png" sizes="32x32" href="{% static 'icons/favicon-32.png' %}">
+
+  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.1.11"></script>
+  <script src="https://cdn.jsdelivr.net/npm/htmx.org@2.0.4/dist/htmx.min.js"></script>
+  <style type="text/tailwindcss">
+    @layer components {
+      .card        { @apply rounded-2xl border border-slate-200 bg-white shadow-sm; }
+      .label       { @apply block text-sm font-medium text-slate-700; }
+      .input       { @apply block w-full min-h-12 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-base text-slate-900 shadow-sm placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200; }
+      .input-file  { @apply block w-full text-base text-slate-600 file:mr-3 file:min-h-12 file:rounded-xl file:border-0 file:bg-indigo-50 file:px-4 file:font-medium file:text-indigo-700; }
+      .checkbox    { @apply h-5 w-5 shrink-0 rounded border-slate-300 accent-indigo-600; }
+      .btn         { @apply inline-flex min-h-12 select-none items-center justify-center gap-2 rounded-xl px-4 py-3 text-base font-semibold transition active:scale-[.98] disabled:pointer-events-none disabled:opacity-60 md:min-h-10 md:py-2 md:text-sm; }
+      .btn-primary { @apply bg-indigo-600 text-white hover:bg-indigo-700; }
+      .btn-outline { @apply border border-slate-300 bg-white text-slate-700 hover:bg-slate-50; }
+      .btn-ghost   { @apply text-slate-700 hover:bg-slate-100; }
+      .btn-danger  { @apply text-rose-600 hover:bg-rose-50; }
+      .btn-success { @apply bg-emerald-600 text-white hover:bg-emerald-700; }
+      .section-title { @apply mb-3 text-xs font-semibold uppercase tracking-wide text-slate-500; }
+    }
+  </style>
+  <style>
+    html { -webkit-text-size-adjust: 100%; }
+    body { -webkit-tap-highlight-color: transparent; }
+    button, a, label, select, input { touch-action: manipulation; }
+    .htmx-indicator { display: none; }
+    .htmx-request .htmx-indicator, .htmx-request.htmx-indicator { display: inline-flex; }
+  </style>
+</head>
+{% with url_name=request.resolver_match.url_name %}
+<body class="min-h-dvh bg-slate-50 text-slate-800 antialiased" hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'>
+  <header class="sticky top-0 z-30 border-b border-slate-200 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur">
+    <div class="mx-auto flex h-14 max-w-5xl items-center justify-between gap-3 px-4">
+      <a href="{% url 'timesheet:dashboard' %}" class="flex min-w-0 items-center gap-2 text-lg font-bold tracking-tight text-indigo-700">
+        <img src="{% static 'icons/icon-192.png' %}" alt="" class="h-8 w-8 rounded-lg">
+        <span class="truncate">{{ APP_NAME }}</span>
+      </a>
+      {% if user.is_authenticated %}
+        <span class="truncate text-sm text-slate-500 md:hidden">{{ user.first_name|default:user.username }}</span>
+        {# Desktop navigation #}
+        <nav class="hidden items-center gap-1 text-sm md:flex">
+          <a href="{% url 'timesheet:dashboard' %}" class="rounded-lg px-3 py-2 font-medium {% if url_name == 'dashboard' %}bg-indigo-50 text-indigo-700{% else %}text-slate-600 hover:bg-slate-100{% endif %}">Ponto</a>
+          <a href="{% url 'timesheet:jobs' %}" class="rounded-lg px-3 py-2 font-medium {% if url_name != 'dashboard' %}bg-indigo-50 text-indigo-700{% else %}text-slate-600 hover:bg-slate-100{% endif %}">Vínculos</a>
+          {% if user.is_staff %}<a href="{% url 'admin:index' %}" class="rounded-lg px-3 py-2 font-medium text-slate-600 hover:bg-slate-100">Admin</a>{% endif %}
+          <span class="mx-2 text-slate-300">|</span>
+          <span class="text-slate-500">{{ user.get_full_name|default:user.username }}</span>
+          <form method="post" action="{% url 'logout' %}">
+            {% csrf_token %}
+            <button class="rounded-lg px-3 py-2 font-medium text-slate-600 hover:bg-slate-100">Sair</button>
+          </form>
+        </nav>
+      {% endif %}
+    </div>
+  </header>
+
+  <main class="mx-auto max-w-5xl px-4 pb-28 pt-4 md:pb-10 md:pt-6">
+    {% if messages %}
+      <div class="mb-4 space-y-2">
+        {% for message in messages %}
+          <div role="status" class="rounded-xl border px-4 py-3 text-sm
+            {% if message.tags == 'error' %}border-rose-200 bg-rose-50 text-rose-800
+            {% elif message.tags == 'warning' %}border-amber-200 bg-amber-50 text-amber-800
+            {% else %}border-emerald-200 bg-emerald-50 text-emerald-800{% endif %}">{{ message }}</div>
+        {% endfor %}
+      </div>
+    {% endif %}
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="hidden py-8 text-center text-xs text-slate-400 md:block">{{ APP_NAME }} · horário oficial definido pelo servidor</footer>
+
+  {% if user.is_authenticated %}
+    {# Mobile bottom tab bar (thumb zone) #}
+    <nav class="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden" aria-label="Navegação principal">
+      <div class="grid grid-cols-3">
+        <a href="{% url 'timesheet:dashboard' %}" class="flex min-h-16 flex-col items-center justify-center gap-0.5 text-xs font-medium {% if url_name == 'dashboard' %}text-indigo-700{% else %}text-slate-500{% endif %}">
+          <svg class="h-6 w-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2" stroke-linecap="round"/></svg>
+          Ponto
+        </a>
+        <a href="{% url 'timesheet:jobs' %}" class="flex min-h-16 flex-col items-center justify-center gap-0.5 text-xs font-medium {% if url_name != 'dashboard' %}text-indigo-700{% else %}text-slate-500{% endif %}">
+          <svg class="h-6 w-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 012-2h4a2 2 0 012 2v2"/></svg>
+          Vínculos
+        </a>
+        <form method="post" action="{% url 'logout' %}" class="contents">
+          {% csrf_token %}
+          <button class="flex min-h-16 flex-col items-center justify-center gap-0.5 text-xs font-medium text-slate-500">
+            <svg class="h-6 w-6" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 17l5-5-5-5M20 12H9M12 21H5a2 2 0 01-2-2V5a2 2 0 012-2h7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            Sair
+          </button>
+        </form>
+      </div>
+    </nav>
+  {% endif %}
+
+  <script>
+    // Optional cancellation reason, asked after the hx-confirm dialog (used via hx-vals="js:...").
+    window.askCancelReason = function () {
+      var reason = window.prompt("Motivo da anulação (opcional):", "");
+      return reason ? reason.slice(0, 255) : "";
+    };
+    // Show permission errors returned as plain text (e.g. 403 on cancellation).
+    document.body.addEventListener("htmx:responseError", function (ev) {
+      if (ev.detail.xhr.status === 403 && ev.detail.xhr.responseText) alert(ev.detail.xhr.responseText);
+    });
+  </script>
+  {% block scripts %}{% endblock %}
+</body>
+{% endwith %}
+</html>
