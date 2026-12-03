@@ -185,13 +185,25 @@
         </div>
         <div class="rounded-xl bg-slate-50 px-1 py-3">
           <dt class="text-xs text-slate-500">Meta</dt>
-          <dd class="text-lg font-semibold tabular-nums sm:text-xl">{{ today.expected|hm }}</dd>
+          <dd class="text-lg font-semibold tabular-nums sm:text-xl">{{ today.target|hm }}</dd>
+          {% if today.excused %}<dd class="text-[11px] text-sky-700">{{ today.excused|hm }} abonado</dd>{% endif %}
         </div>
         <div class="rounded-xl bg-slate-50 px-1 py-3">
           <dt class="text-xs text-slate-500">Saldo</dt>
           <dd class="text-lg font-semibold tabular-nums sm:text-xl {{ today.balance|balance_class }}">{{ today.balance|signed_hm }}</dd>
         </div>
       </dl>
+
+      {% if today.absences %}
+        <ul class="mb-3 space-y-1.5" aria-label="Ausências de hoje">
+          {% for a in today.absences %}
+            <li class="flex flex-wrap items-center gap-2 rounded-xl px-3 py-2 text-sm {% if a.deduct_from_bank %}bg-amber-50 text-amber-900{% else %}bg-sky-50 text-sky-900{% endif %}">
+              {% include "timesheet/partials/absence_badge.html" %}
+              <span>{% if a.deduct_from_bank %}descontada do banco{% else %}abonada{% endif %}{% if a.notes %} · {{ a.notes }}{% endif %}</span>
+            </li>
+          {% endfor %}
+        </ul>
+      {% endif %}
 
       {% if today.entries %}
         <ol class="divide-y divide-slate-100">
@@ -239,11 +251,20 @@
     <div class="border-b border-slate-100 p-4 sm:px-6">
       <div class="flex items-center justify-between gap-3">
         <h2 class="font-semibold">{{ month_ref|date:"F \d\e Y"|capfirst }}</h2>
-        <a href="{% url 'timesheet:job_report' job.pk %}" class="btn btn-ghost -mr-2 text-indigo-600">Relatório →</a>
+        <div class="-mr-2 flex items-center gap-1">
+          {% if can_manage_absences %}
+            <button type="button" class="btn btn-ghost text-indigo-600"
+                    hx-get="{% url 'timesheet:absence_new' job.pk %}" hx-target="#modal-root" hx-swap="innerHTML">
+              <svg class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4M12 13v5M9.5 15.5h5" stroke-linecap="round"/></svg>
+              Ausência
+            </button>
+          {% endif %}
+          <a href="{% url 'timesheet:job_report' job.pk %}" class="btn btn-ghost text-indigo-600">Relatório →</a>
+        </div>
       </div>
       <dl class="mt-2 grid grid-cols-3 gap-2 text-sm">
         <div><dt class="text-xs text-slate-500">Trabalhado</dt><dd class="font-semibold tabular-nums">{{ month_totals.worked|hm }}</dd></div>
-        <div><dt class="text-xs text-slate-500">Meta</dt><dd class="font-semibold tabular-nums">{{ month_totals.expected|hm }}</dd></div>
+        <div><dt class="text-xs text-slate-500">Meta</dt><dd class="font-semibold tabular-nums">{{ month_totals.target|hm }}</dd>{% if month_totals.excused %}<dd class="text-[11px] text-sky-700">{{ month_totals.excused|hm }} abonado</dd>{% endif %}</div>
         <div><dt class="text-xs text-slate-500">Banco de horas</dt><dd class="font-semibold tabular-nums {{ month_totals.balance|balance_class }}">{{ month_totals.balance|signed_hm }}</dd></div>
       </dl>
     </div>
@@ -251,7 +272,7 @@
     {# Mobile: stacked rows #}
     <ul class="divide-y divide-slate-100 md:hidden">
       {% for row in month_rows %}
-        <li class="flex items-center gap-3 px-4 py-3 {% if row.is_today %}bg-indigo-50/60{% endif %} {% if not row.is_workday and not row.worked %}text-slate-400{% endif %}">
+        <li class="flex items-center gap-3 px-4 py-3 {% if row.is_today %}bg-indigo-50/60{% endif %} {% if not row.target and not row.worked and not row.absences %}text-slate-400{% endif %}">
           <div class="w-12 shrink-0 text-center leading-tight">
             <div class="text-lg font-semibold tabular-nums">{{ row.date|date:"d" }}</div>
             <div class="text-[11px] uppercase text-slate-400">{{ row.weekday_label|slice:":3" }}</div>
@@ -260,7 +281,8 @@
             <div class="truncate font-mono text-xs">
               {% for e in row.entries %}<span class="{% if e.is_cancelled %}text-slate-400 line-through{% elif e.entry_type == 'IN' %}text-emerald-700{% else %}text-rose-700{% endif %}"{% if e.is_cancelled %} title="Anulado"{% endif %}>{{ e.timestamp|date:"H:i" }}</span>{% if e.is_manual_time %}<span class="text-amber-600" title="Informado manualmente (enviado às {{ e.recorded_at|date:'d/m H:i' }})">✎</span>{% endif %}{% if not forloop.last %} · {% endif %}{% empty %}<span class="text-slate-300">sem registros</span>{% endfor %}
             </div>
-            <div class="text-xs text-slate-500">{{ row.worked|hm }} de {{ row.expected|hm }}</div>
+            <div class="text-xs text-slate-500">{{ row.worked|hm }} de {{ row.target|hm }}</div>
+            {% if row.absences %}<div class="mt-1 flex flex-wrap gap-1">{% for a in row.absences %}{% include "timesheet/partials/absence_badge.html" %}{% endfor %}</div>{% endif %}
           </div>
           <div class="shrink-0 text-right font-semibold tabular-nums {{ row.balance|balance_class }}">{{ row.balance|signed_hm }}</div>
         </li>
@@ -275,13 +297,14 @@
         </thead>
         <tbody class="divide-y divide-slate-100">
           {% for row in month_rows %}
-            <tr class="{% if not row.is_workday and not row.worked %}text-slate-400{% endif %} {% if row.is_today %}bg-indigo-50/50{% endif %}">
+            <tr class="{% if not row.target and not row.worked and not row.absences %}text-slate-400{% endif %} {% if row.is_today %}bg-indigo-50/50{% endif %}">
               <td class="whitespace-nowrap px-6 py-2">{{ row.date|date:"d/m" }} <span class="text-xs text-slate-400">{{ row.weekday_label|slice:":3" }}</span></td>
               <td class="px-3 py-2 font-mono text-xs">
-                {% for e in row.entries %}<span class="{% if e.is_cancelled %}text-slate-400 line-through{% elif e.entry_type == 'IN' %}text-emerald-700{% else %}text-rose-700{% endif %}"{% if e.is_cancelled %} title="Anulado"{% endif %}>{{ e.timestamp|date:"H:i" }}</span>{% if e.is_manual_time %}<span class="text-amber-600" title="Informado manualmente (enviado às {{ e.recorded_at|date:'d/m H:i' }})">✎</span>{% endif %}{% if not forloop.last %} · {% endif %}{% empty %}—{% endfor %}
+                {% for e in row.entries %}<span class="{% if e.is_cancelled %}text-slate-400 line-through{% elif e.entry_type == 'IN' %}text-emerald-700{% else %}text-rose-700{% endif %}"{% if e.is_cancelled %} title="Anulado"{% endif %}>{{ e.timestamp|date:"H:i" }}</span>{% if e.is_manual_time %}<span class="text-amber-600" title="Informado manualmente (enviado às {{ e.recorded_at|date:'d/m H:i' }})">✎</span>{% endif %}{% if not forloop.last %} · {% endif %}{% empty %}{% if not row.absences %}—{% endif %}{% endfor %}
+                {% for a in row.absences %} {% include "timesheet/partials/absence_badge.html" %}{% endfor %}
               </td>
               <td class="px-3 py-2 text-right tabular-nums">{{ row.worked|hm }}</td>
-              <td class="px-3 py-2 text-right tabular-nums">{{ row.expected|hm }}</td>
+              <td class="px-3 py-2 text-right tabular-nums">{{ row.target|hm }}</td>
               <td class="px-6 py-2 text-right font-medium tabular-nums {{ row.balance|balance_class }}">{{ row.balance|signed_hm }}</td>
             </tr>
           {% endfor %}

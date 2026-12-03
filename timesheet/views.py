@@ -16,8 +16,8 @@ from django.views.decorators.cache import cache_control
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from . import services
-from .forms import ApplyForm, CompanyForm, JobScheduleForm, PunchForm, SignUpForm
-from .models import Company, Job, TimeEntry
+from .forms import AbsenceForm, ApplyForm, CompanyForm, JobScheduleForm, PunchForm, SignUpForm
+from .models import Absence, Company, Job, TimeEntry
 
 
 POLICY_FIELDS = (
@@ -59,6 +59,13 @@ def can_cancel_entries(user, job) -> bool:
     if user_owns_company(user, job.company_id):
         return True
     return job.user_id == user.pk and job.is_approved and job.company.allow_employee_delete
+
+
+def can_manage_absences(user, job) -> bool:
+    """Owners of the company, or the job's own user while the job is active."""
+    if user_owns_company(user, job.company_id):
+        return True
+    return job.user_id == user.pk and job.is_approved
 
 
 def get_viewable_job(user, pk) -> Job:
@@ -135,6 +142,7 @@ def punch_context(request, jobs, job, **extra):
         "user_has_email": bool(request.user.email),
         "show_cancelled": show_cancelled,
         "can_cancel": can_cancel_entries(request.user, job),
+        "can_manage_absences": can_manage_absences(request.user, job),
         **extra,
     }
 
@@ -403,6 +411,73 @@ def entry_cancel(request, pk):
 
 
 # --------------------------------------------------------------------------- #
+# Absences
+# --------------------------------------------------------------------------- #
+def htmx_refresh() -> HttpResponse:
+    response = HttpResponse(status=204)
+    response["HX-Refresh"] = "true"
+    return response
+
+
+def parse_iso_date(value: str | None) -> date | None:
+    try:
+        return date.fromisoformat(value) if value else None
+    except ValueError:
+        return None
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+def absence_new(request, job_pk):
+    """
+    HTMX: GET returns the modal; POST saves it (204 + full refresh) or returns the
+    modal again with errors. Without HTMX it works as a regular page.
+    """
+    job = get_viewable_job(request.user, job_pk)
+    if not can_manage_absences(request.user, job):
+        raise Http404
+    day = parse_iso_date(request.GET.get("date")) or timezone.localdate()
+    form = AbsenceForm(
+        request.POST or None,
+        job=job,
+        initial={"start_date": day, "end_date": day, "date": day},
+    )
+    if request.method == "POST" and form.is_valid():
+        absence = form.save(commit=False)
+        absence.created_by = request.user
+        absence.save()
+        messages.success(request, f"{absence.get_absence_type_display()} lançada: {absence.period_label}.")
+        if is_htmx(request):
+            return htmx_refresh()
+        return redirect_next(request, "timesheet:dashboard")
+
+    context = {
+        "job": job,
+        "form": form,
+        "deduct_by_default": [str(t) for t in Absence.DEDUCT_BY_DEFAULT],
+        "full_day_only": [str(t) for t in Absence.FULL_DAY_ONLY],
+        "next": request.POST.get("next") or request.GET.get("next") or "",
+    }
+    template = "timesheet/partials/absence_modal.html" if is_htmx(request) else "timesheet/absence_form.html"
+    return render(request, template, context)
+
+
+@login_required
+@require_POST
+def absence_delete(request, pk):
+    absence = get_object_or_404(Absence.objects.select_related("job__company"), pk=pk)
+    job = get_viewable_job(request.user, absence.job_id)
+    if not can_manage_absences(request.user, job):
+        raise Http404
+    label = f"{absence.get_absence_type_display()} ({absence.period_label})"
+    absence.delete()
+    messages.success(request, f"Ausência removida: {label}.")
+    if is_htmx(request):
+        return htmx_refresh()
+    return redirect_next(request, "timesheet:dashboard")
+
+
+# --------------------------------------------------------------------------- #
 # Reports
 # --------------------------------------------------------------------------- #
 def parse_month(value: str | None) -> date:
@@ -457,6 +532,9 @@ def job_report(request, pk):
                 timestamp__lt=services.day_start(last) + timedelta(days=1),
             ).count(),
             "can_cancel": can_cancel_entries(request.user, job),
+            "can_manage_absences": can_manage_absences(request.user, job),
+            "month_absences": job.absences.overlapping(first, last),
+            "today_ref": timezone.localdate(),
         },
     )
 

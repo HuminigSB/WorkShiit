@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Company, Job, TimeEntry
+from .models import Absence, Company, Job, TimeEntry
 
 
 class JobInline(admin.TabularInline):
@@ -76,3 +76,14 @@ class TimeEntryAdmin(admin.ModelAdmin):
     @admin.display(boolean=True, description="hash confere")
     def hash_valid(self, obj):
         return obj.verify_audit_hash()
+
+
+@admin.register(Absence)
+class AbsenceAdmin(admin.ModelAdmin):
+    list_display = ("job", "absence_type", "start_date", "end_date", "is_full_day", "start_time", "end_time", "deduct_from_bank")
+    list_filter = ("absence_type", "is_full_day", "deduct_from_bank", "job__company")
+    search_fields = ("job__user__username", "job__company__name", "notes")
+    date_hierarchy = "start_date"
+    list_select_related = ("job__user", "job__company")
+    autocomplete_fields = ("job",)
+    readonly_fields = ("created_by", "created_at")

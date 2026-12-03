@@ -21,13 +21,62 @@
 
 <dl class="mb-4 grid grid-cols-2 gap-2 sm:gap-3 md:mb-6 md:grid-cols-4">
   <div class="card p-3 sm:p-4"><dt class="text-xs text-slate-500">Trabalhado</dt><dd class="text-xl font-semibold tabular-nums sm:text-2xl">{{ totals.worked|hm }}</dd></div>
-  <div class="card p-3 sm:p-4"><dt class="text-xs text-slate-500">Meta</dt><dd class="text-xl font-semibold tabular-nums sm:text-2xl">{{ totals.expected|hm }}</dd></div>
+  <div class="card p-3 sm:p-4">
+    <dt class="text-xs text-slate-500">Meta</dt>
+    <dd class="text-xl font-semibold tabular-nums sm:text-2xl">{{ totals.target|hm }}</dd>
+    {% if totals.excused or totals.deducted %}
+      <dd class="text-[11px] leading-tight">
+        {% if totals.excused %}<span class="text-sky-700">{{ totals.excused|hm }} abonado</span>{% endif %}
+        {% if totals.deducted %}<span class="text-amber-700">{{ totals.deducted|hm }} descontado</span>{% endif %}
+      </dd>
+    {% endif %}
+  </div>
   <div class="card p-3 sm:p-4"><dt class="text-xs text-slate-500">Banco de horas</dt><dd class="text-xl font-semibold tabular-nums sm:text-2xl {{ totals.balance|balance_class }}">{{ totals.balance|signed_hm }}</dd></div>
   <div class="card p-3 sm:p-4">
     <dt class="text-xs text-slate-500">Valor estimado</dt>
     <dd class="text-xl font-semibold tabular-nums sm:text-2xl">{% if estimated_value is not None %}R$ {{ estimated_value|floatformat:2 }}{% else %}—{% endif %}</dd>
   </div>
 </dl>
+
+{# Absences of the month #}
+<section class="card mb-4 md:mb-6">
+  <div class="flex items-center justify-between gap-3 border-b border-slate-100 px-4 py-3 sm:px-6">
+    <h2 class="font-semibold">Folgas e ausências</h2>
+    {% if can_manage_absences %}
+      <button type="button" class="btn btn-outline -mr-1"
+              hx-get="{% url 'timesheet:absence_new' job.pk %}?date={% if month.month == today_ref.month and month.year == today_ref.year %}{{ today_ref|date:'Y-m-d' }}{% else %}{{ month|date:'Y-m-d' }}{% endif %}&next={{ request.get_full_path|urlencode }}"
+              hx-target="#modal-root" hx-swap="innerHTML">+ Lançar</button>
+    {% endif %}
+  </div>
+  {% if month_absences %}
+    <ul class="divide-y divide-slate-100">
+      {% for a in month_absences %}
+        <li class="flex items-center gap-3 px-4 py-2.5 text-sm sm:px-6">
+          <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-center gap-2">
+              {% include "timesheet/partials/absence_badge.html" %}
+              <span class="tabular-nums">{{ a.period_label }}</span>
+              <span class="text-xs {% if a.deduct_from_bank %}text-amber-700{% else %}text-sky-700{% endif %}">{% if a.deduct_from_bank %}descontada do banco{% else %}abonada{% endif %}</span>
+            </div>
+            {% if a.notes %}<p class="truncate text-xs text-slate-500">{{ a.notes }}</p>{% endif %}
+          </div>
+          {% if can_manage_absences %}
+            <form method="post" action="{% url 'timesheet:absence_delete' a.pk %}"
+                  hx-post="{% url 'timesheet:absence_delete' a.pk %}" hx-confirm="Remover esta ausência? O saldo será recalculado.">
+              {% csrf_token %}
+              <input type="hidden" name="next" value="{{ request.get_full_path }}">
+              <button class="inline-flex h-11 w-11 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600" aria-label="Remover ausência {{ a.period_label }}" title="Remover">
+                <svg class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 002 2h6a2 2 0 002-2l1-12M9 7V5a1 1 0 011-1h4a1 1 0 011 1v2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+            </form>
+          {% endif %}
+        </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p class="px-4 py-4 text-center text-sm text-slate-400 sm:px-6">Nenhuma ausência neste mês.</p>
+  {% endif %}
+</section>
 
 <div class="mb-2 flex justify-end">
   <a href="?month={{ month|date:'Y-m' }}&show_cancelled={{ show_cancelled|yesno:'0,1' }}"
@@ -43,13 +92,14 @@
 {# Mobile: one card per day (only days with expected hours or entries, past/today) #}
 <ul class="card divide-y divide-slate-100 md:hidden">
   {% for row in rows %}
-    {% if not row.is_future and row.is_workday or row.entries %}
+    {% if not row.is_future and row.is_workday or row.entries or row.absences %}
       <li class="p-4 {% if row.is_today %}bg-indigo-50/60{% endif %}">
         <div class="flex items-baseline justify-between gap-3">
           <p class="font-semibold">{{ row.date|date:"d/m" }} <span class="text-sm font-normal text-slate-400">{{ row.weekday_label }}</span></p>
           <p class="font-semibold tabular-nums {{ row.balance|balance_class }}">{{ row.balance|signed_hm }}</p>
         </div>
-        <p class="text-xs text-slate-500">{{ row.worked|hm }} trabalhadas de {{ row.expected|hm }}</p>
+        <p class="text-xs text-slate-500">{{ row.worked|hm }} trabalhadas de {{ row.target|hm }}</p>
+        {% if row.absences %}<div class="mt-1.5 flex flex-wrap gap-1">{% for a in row.absences %}{% include "timesheet/partials/absence_badge.html" %}{% endfor %}</div>{% endif %}
         {% if row.entries %}
           <div class="mt-2 flex flex-wrap gap-1.5">
             {% for e in row.entries %}
@@ -72,22 +122,23 @@
     </thead>
     <tbody class="divide-y divide-slate-100">
       {% for row in rows %}
-        <tr class="align-top {% if row.is_future %}text-slate-300{% elif not row.is_workday and not row.worked %}text-slate-400{% endif %} {% if row.is_today %}bg-indigo-50/50{% endif %}">
+        <tr class="align-top {% if row.is_future %}text-slate-300{% elif not row.target and not row.worked and not row.absences %}text-slate-400{% endif %} {% if row.is_today %}bg-indigo-50/50{% endif %}">
           <td class="whitespace-nowrap px-6 py-2">{{ row.date|date:"d/m" }} <span class="text-xs text-slate-400">{{ row.weekday_label|slice:":3" }}</span></td>
           <td class="px-3 py-2">
             <div class="flex flex-wrap gap-1.5">
               {% for e in row.entries %}
                 {% include "timesheet/partials/entry_chip.html" with seconds=True %}
-              {% empty %}<span class="text-slate-300">—</span>{% endfor %}
+              {% empty %}{% if not row.absences %}<span class="text-slate-300">—</span>{% endif %}{% endfor %}
+              {% for a in row.absences %}{% include "timesheet/partials/absence_badge.html" %}{% endfor %}
             </div>
           </td>
           <td class="px-3 py-2 text-right tabular-nums">{% if not row.is_future %}{{ row.worked|hm }}{% endif %}</td>
-          <td class="px-3 py-2 text-right tabular-nums">{{ row.expected|hm }}</td>
+          <td class="px-3 py-2 text-right tabular-nums">{{ row.target|hm }}</td>
           <td class="px-6 py-2 text-right font-medium tabular-nums {{ row.balance|balance_class }}">{% if not row.is_future %}{{ row.balance|signed_hm }}{% endif %}</td>
         </tr>
       {% endfor %}
     </tbody>
   </table>
 </div>
-<p class="mt-3 text-xs text-slate-400">Registros anulados continuam guardados (com hash) e não contam nas horas. ✎ = horário informado manualmente (o horário real de envio fica registrado e entra no hash). ✓ = hash SHA-256 recalculado confere com o registrado no momento da batida. Uma entrada sem saída por mais de {{ max_shift_hours }}h é considerada esquecida e não soma horas.</p>
+<p class="mt-3 text-xs text-slate-400">Registros anulados continuam guardados (com hash) e não contam nas horas. ✎ = horário informado manualmente (o horário real de envio fica registrado e entra no hash). ✓ = hash SHA-256 recalculado confere com o registrado no momento da batida. Uma entrada sem saída por mais de {{ max_shift_hours }}h é considerada esquecida e não soma horas. Ausências <span class="text-sky-700">abonadas</span> reduzem a meta do dia; ausências <span class="text-amber-700">descontadas</span> mantêm a meta e as horas faltantes saem do banco.</p>
 {% endblock %}

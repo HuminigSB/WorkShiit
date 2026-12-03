@@ -17,7 +17,7 @@ from django.utils import timezone
 from PIL import Image
 
 from . import services
-from .models import Company, Job, TimeEntry
+from .models import Absence, Company, Job, TimeEntry
 
 User = get_user_model()
 MEDIA = tempfile.mkdtemp()
@@ -477,3 +477,160 @@ class TimesheetTests(TestCase):
         resp = self.client.get(url, {"show_cancelled": "1"})
         self.assertContains(resp, ">Anulado<")
         self.assertContains(resp, "Mostrar anulados (1)")
+
+
+@override_settings(MEDIA_ROOT=MEDIA, PUNCH_MIN_INTERVAL_SECONDS=0)
+class AbsenceTests(TestCase):
+    MONDAY = date(2026, 11, 23)  # 480 min expected
+
+    def setUp(self):
+        self.tz = timezone.get_current_timezone()
+        self.owner = User.objects.create_user("owner", "owner@example.com", "pw-12345!")
+        self.company = Company.objects.create(name="Acme", created_by=self.owner)
+        self.job = Job.objects.create(
+            user=self.owner, company=self.company, role=Job.Role.OWNER, status=Job.Status.APPROVED
+        )
+        self.job.start_date = date(2026, 11, 1)
+        self.job.save()
+
+    def at(self, day, h, m=0):
+        return timezone.make_aware(datetime(day.year, day.month, day.day, h, m), self.tz)
+
+    def work(self, day, start_h, end_h):
+        create_entry_at(self.job, self.at(day, start_h), "IN")
+        create_entry_at(self.job, self.at(day, end_h), "OUT")
+
+    def absence(self, **kw):
+        kw.setdefault("absence_type", Absence.Type.DISPENSA)
+        kw.setdefault("start_date", self.MONDAY)
+        kw.setdefault("end_date", kw["start_date"])
+        return Absence.objects.create(job=self.job, **kw)
+
+    def row(self, day=None):
+        day = day or self.MONDAY
+        [row] = services.daily_summaries(self.job, day, day, now=self.at(day + timedelta(days=1), 12))
+        return row
+
+    # ---- calculation ------------------------------------------------------ #
+    def test_full_day_excused_zeroes_the_target(self):
+        self.absence(absence_type=Absence.Type.ATESTADO)
+        row = self.row()
+        self.assertEqual((row.expected, row.excused, row.target, row.balance), (480, 480, 0, 0))
+
+    def test_full_day_deducted_debits_the_day_once(self):
+        self.absence(absence_type=Absence.Type.FOLGA, deduct_from_bank=True)
+        row = self.row()
+        self.assertEqual((row.excused, row.deducted, row.target, row.balance), (0, 480, 480, -480))
+
+    def test_partial_excused(self):
+        self.work(self.MONDAY, 8, 14)  # 6h worked
+        self.absence(is_full_day=False, start_time=datetime(1, 1, 1, 14).time(), end_time=datetime(1, 1, 1, 16).time())
+        row = self.row()
+        self.assertEqual((row.excused, row.target, row.balance), (120, 360, 0))
+
+    def test_partial_deducted(self):
+        self.work(self.MONDAY, 8, 14)
+        self.absence(
+            is_full_day=False, deduct_from_bank=True,
+            start_time=datetime(1, 1, 1, 14).time(), end_time=datetime(1, 1, 1, 16).time(),
+        )
+        row = self.row()
+        self.assertEqual((row.excused, row.deducted, row.balance), (0, 120, -120))
+
+    def test_vacation_range_only_excuses_workdays(self):
+        first, last = date(2026, 11, 23), date(2026, 11, 29)  # Mon..Sun
+        self.absence(absence_type=Absence.Type.FERIAS, start_date=first, end_date=last)
+        rows = services.daily_summaries(self.job, first, last, now=self.at(date(2026, 11, 30), 12))
+        totals = services.totals_for(rows)
+        self.assertEqual(totals.excused, 5 * 480)
+        self.assertEqual(totals.balance, 0)
+        self.assertTrue(all(r.absences for r in rows))
+
+    def test_overlapping_absences_are_capped_and_excused_wins(self):
+        self.absence(absence_type=Absence.Type.FERIADO)
+        self.absence(absence_type=Absence.Type.FOLGA, deduct_from_bank=True)
+        row = self.row()
+        self.assertEqual((row.excused, row.deducted, row.balance), (480, 0, 0))
+
+    def test_work_on_excused_day_is_credit(self):
+        self.absence(absence_type=Absence.Type.FERIADO)
+        self.work(self.MONDAY, 9, 11)
+        self.assertEqual(self.row().balance, 120)
+
+    # ---- form ------------------------------------------------------------- #
+    def post_data(self, **kw):
+        data = {"absence_type": "DISPENSA", "duration": "full", "start_date": "2026-11-23", "end_date": "", "notes": ""}
+        data.update(kw)
+        return data
+
+    def test_form_single_full_day_fills_end_date(self):
+        from .forms import AbsenceForm
+        form = AbsenceForm(self.post_data(), job=self.job)
+        self.assertTrue(form.is_valid(), form.errors)
+        a = form.save()
+        self.assertEqual((a.start_date, a.end_date, a.is_full_day, a.deduct_from_bank), (self.MONDAY, self.MONDAY, True, False))
+
+    def test_form_partial_saves_times_and_ignores_range(self):
+        from .forms import AbsenceForm
+        form = AbsenceForm(
+            self.post_data(duration="partial", date="2026-11-24", start_time="09:00", end_time="10:30",
+                           start_date="2026-11-01", end_date="2026-11-30"),
+            job=self.job,
+        )
+        self.assertTrue(form.is_valid(), form.errors)
+        a = form.save()
+        self.assertEqual((a.start_date, a.end_date, a.is_full_day, a.partial_minutes), (date(2026, 11, 24),) * 2 + (False, 90))
+
+    def test_form_rejects_partial_vacation_and_bad_times(self):
+        from .forms import AbsenceForm
+        form = AbsenceForm(self.post_data(absence_type="FERIAS", duration="partial", date="2026-11-24",
+                                          start_time="09:00", end_time="10:00"), job=self.job)
+        self.assertIn("duration", form.errors)
+        form = AbsenceForm(self.post_data(duration="partial", date="2026-11-24", start_time="10:00", end_time="09:00"), job=self.job)
+        self.assertIn("end_time", form.errors)
+        form = AbsenceForm(self.post_data(start_date="2026-11-24", end_date="2026-11-23"), job=self.job)
+        self.assertIn("end_date", form.errors)
+
+    # ---- views ------------------------------------------------------------ #
+    def test_modal_get_and_htmx_post_refreshes(self):
+        self.client.force_login(self.owner)
+        url = reverse("timesheet:absence_new", args=[self.job.pk])
+        r = self.client.get(url, headers={"HX-Request": "true"})
+        self.assertContains(r, "data-modal")
+        self.assertContains(r, 'data-deduct-default="FOLGA"')
+        r = self.client.post(url, self.post_data(absence_type="FOLGA", deduct_from_bank="on"), headers={"HX-Request": "true"})
+        self.assertEqual(r.status_code, 204)
+        self.assertEqual(r["HX-Refresh"], "true")
+        a = Absence.objects.get()
+        self.assertTrue(a.deduct_from_bank)
+        self.assertEqual(a.created_by, self.owner)
+
+    def test_invalid_post_rerenders_modal(self):
+        self.client.force_login(self.owner)
+        r = self.client.post(reverse("timesheet:absence_new", args=[self.job.pk]),
+                             self.post_data(start_date=""), headers={"HX-Request": "true"})
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, "Informe a data de início.")
+        self.assertFalse(Absence.objects.exists())
+
+    def test_outsider_cannot_create_or_delete(self):
+        outsider = User.objects.create_user("x", "x@example.com", "pw-12345!")
+        a = self.absence()
+        self.client.force_login(outsider)
+        self.assertEqual(self.client.get(reverse("timesheet:absence_new", args=[self.job.pk])).status_code, 404)
+        self.assertEqual(self.client.post(reverse("timesheet:absence_delete", args=[a.pk])).status_code, 404)
+        self.assertTrue(Absence.objects.filter(pk=a.pk).exists())
+
+    def test_delete_and_pages_render_with_absences(self):
+        self.client.force_login(self.owner)
+        today = timezone.localdate()
+        a = self.absence(start_date=today, end_date=today, is_full_day=False,
+                         start_time=datetime(1, 1, 1, 9).time(), end_time=datetime(1, 1, 1, 10).time())
+        for url in (reverse("timesheet:dashboard"), reverse("timesheet:job_report", args=[self.job.pk]),
+                    reverse("timesheet:absence_new", args=[self.job.pk])):
+            r = self.client.get(url)
+            self.assertEqual(r.status_code, 200, url)
+        self.assertContains(self.client.get(reverse("timesheet:job_report", args=[self.job.pk])), "Folgas e ausências")
+        r = self.client.post(reverse("timesheet:absence_delete", args=[a.pk]), headers={"HX-Request": "true"})
+        self.assertEqual(r.status_code, 204)
+        self.assertFalse(Absence.objects.exists())

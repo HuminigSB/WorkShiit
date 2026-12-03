@@ -18,7 +18,7 @@ from django.template.loader import render_to_string
 from django.utils import timezone
 from PIL import Image, ImageOps
 
-from .models import Job, TimeEntry
+from .models import Absence, Job, TimeEntry
 
 logger = logging.getLogger(__name__)
 
@@ -131,6 +131,17 @@ def worked_intervals(job: Job, start: datetime, end: datetime, now: datetime | N
 
 @dataclass
 class DaySummary:
+    """
+    expected  = workload from the weekly schedule;
+    excused   = part of it waived by absences without deduction (abono);
+    deducted  = part of it covered by absences that deduct from the hour bank;
+    target    = expected - excused (what still has to be worked);
+    balance   = worked - target.
+
+    A deducted absence does not lower the target, so the missing hours become a
+    debit in the bank exactly once (no double counting with the schedule).
+    """
+
     date: date
     expected: int
     worked: int
@@ -139,10 +150,17 @@ class DaySummary:
     is_future: bool = False
     cancelled_count: int = 0
     has_open_entry: bool = False
+    absences: list = field(default_factory=list)
+    excused: int = 0
+    deducted: int = 0
+
+    @property
+    def target(self) -> int:
+        return self.expected - self.excused
 
     @property
     def balance(self) -> int | None:
-        return None if self.is_future else self.worked - self.expected
+        return None if self.is_future else self.worked - self.target
 
     @property
     def weekday_label(self) -> str:
@@ -157,16 +175,35 @@ class DaySummary:
 class PeriodTotals:
     expected: int = 0
     worked: int = 0
+    excused: int = 0
+    deducted: int = 0
+
+    @property
+    def target(self) -> int:
+        return self.expected - self.excused
 
     @property
     def balance(self) -> int:
-        return self.worked - self.expected
+        return self.worked - self.target
+
+
+def absence_minutes(absences: list[Absence], day: date, expected: int) -> tuple[int, int]:
+    """
+    (excused, deducted) minutes of `day` covered by `absences`, each capped so that
+    excused + deducted never exceeds the day's expected workload. Excused wins
+    when an excused and a deducted absence overlap on the same day.
+    """
+    excused = sum(a.minutes_on(day, expected) for a in absences if not a.deduct_from_bank)
+    excused = min(excused, expected)
+    deducted = sum(a.minutes_on(day, expected) for a in absences if a.deduct_from_bank)
+    deducted = min(deducted, expected - excused)
+    return excused, deducted
 
 
 def daily_summaries(
     job: Job, first_day: date, last_day: date, now: datetime | None = None, include_cancelled: bool = False
 ) -> list[DaySummary]:
-    """Per-day worked/expected minutes. Cancelled entries never count; they are only listed on request."""
+    """Per-day worked/expected/absence minutes. Cancelled entries never count; they are only listed on request."""
     now = now or timezone.now()
     today = timezone.localdate(now)
     start, end = day_start(first_day), day_start(last_day + timedelta(days=1))
@@ -187,14 +224,26 @@ def daily_summaries(
 
     open_type = next_entry_type(job, now) == TimeEntry.EntryType.OUT
 
+    absences_per_day: dict[date, list[Absence]] = defaultdict(list)
+    for absence in job.absences.overlapping(first_day, last_day):
+        day = max(absence.start_date, first_day)
+        while day <= min(absence.end_date, last_day):
+            absences_per_day[day].append(absence)
+            day += timedelta(days=1)
+
     rows = []
     day = first_day
     while day <= last_day:
+        expected = job.get_expected_minutes_for_date(day) if job.is_in_effect_on(day) else 0
+        excused, deducted = absence_minutes(absences_per_day[day], day, expected)
         rows.append(
             DaySummary(
                 date=day,
-                expected=job.get_expected_minutes_for_date(day) if job.is_in_effect_on(day) else 0,
+                expected=expected,
                 worked=int(seconds_per_day[day] // 60),
+                absences=absences_per_day[day],
+                excused=excused,
+                deducted=deducted,
                 entries=entries_per_day[day],
                 cancelled_count=sum(1 for e in entries_per_day[day] if e.is_cancelled),
                 is_today=day == today,
@@ -213,6 +262,8 @@ def totals_for(rows: list[DaySummary]) -> PeriodTotals:
             continue
         totals.expected += row.expected
         totals.worked += row.worked
+        totals.excused += row.excused
+        totals.deducted += row.deducted
     return totals
 
 

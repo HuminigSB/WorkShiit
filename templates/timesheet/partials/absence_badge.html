@@ -1,0 +1,6 @@
+{# One absence on a day row. Expects `a`; sky = abonada, amber = descontada do banco. #}
+<span class="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold
+             {% if a.deduct_from_bank %}bg-amber-100 text-amber-800{% else %}bg-sky-100 text-sky-800{% endif %}"
+      title="{{ a.get_absence_type_display }} · {% if a.deduct_from_bank %}descontada do banco{% else %}abonada{% endif %}{% if a.notes %} · {{ a.notes }}{% endif %}">
+  {{ a.short_label }}{% if not a.is_full_day %} {{ a.start_time|time:"H:i" }}–{{ a.end_time|time:"H:i" }}{% endif %}
+</span>

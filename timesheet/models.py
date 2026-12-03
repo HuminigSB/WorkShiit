@@ -358,3 +358,119 @@ class TimeEntry(models.Model):
         if not self.has_location:
             return ""
         return f"https://www.google.com/maps?q={self._fmt_coord(self.latitude)},{self._fmt_coord(self.longitude)}"
+
+
+# --------------------------------------------------------------------------- #
+# Absence (day off, vacation, holiday, medical certificate, time-off)
+# --------------------------------------------------------------------------- #
+class AbsenceQuerySet(models.QuerySet):
+    def overlapping(self, first_day: date, last_day: date):
+        return self.filter(start_date__lte=last_day, end_date__gte=first_day)
+
+
+class Absence(models.Model):
+    """
+    An absence on one or more days of a job.
+
+    * deduct_from_bank=False (default): the period is *excused* (abonado): that
+      part of the daily target is considered fulfilled and creates no debit.
+    * deduct_from_bank=True: the period is NOT excused, so the missing hours are
+      debited from the hour bank (compensation of accumulated hours).
+    """
+
+    class Type(models.TextChoices):
+        DISPENSA = "DISPENSA", "Dispensa"
+        FERIAS = "FERIAS", "Férias"
+        FERIADO = "FERIADO", "Feriado"
+        ATESTADO = "ATESTADO", "Declaração / Atestado médico"
+        FOLGA = "FOLGA", "Folga (banco de horas / compensação)"
+
+    # Types that only make sense for whole days.
+    FULL_DAY_ONLY = (Type.FERIAS, Type.FERIADO)
+    # Types whose "deduct from bank" switch starts ON in the form.
+    DEDUCT_BY_DEFAULT = (Type.FOLGA,)
+    SHORT_LABELS = {
+        Type.DISPENSA: "Dispensa",
+        Type.FERIAS: "Férias",
+        Type.FERIADO: "Feriado",
+        Type.ATESTADO: "Atestado",
+        Type.FOLGA: "Folga",
+    }
+
+    job = models.ForeignKey(Job, on_delete=models.CASCADE, related_name="absences", verbose_name="vínculo")
+    absence_type = models.CharField("tipo de ausência", max_length=10, choices=Type.choices)
+    is_full_day = models.BooleanField("dia inteiro", default=True)
+    start_date = models.DateField("data início")
+    end_date = models.DateField("data fim")
+    # Only for partial absences (is_full_day=False, start_date == end_date).
+    start_time = models.TimeField("hora início", null=True, blank=True)
+    end_time = models.TimeField("hora fim", null=True, blank=True)
+    deduct_from_bank = models.BooleanField(
+        "descontar do banco de horas",
+        default=False,
+        help_text="Não: o período é abonado. Sim: as horas ausentes são descontadas do saldo.",
+    )
+    notes = models.CharField("observação", max_length=255, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="absences_created",
+        verbose_name="lançada por",
+    )
+    created_at = models.DateTimeField("lançada em", auto_now_add=True)
+
+    objects = AbsenceQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["start_date", "start_time", "pk"]
+        verbose_name = "ausência"
+        verbose_name_plural = "ausências"
+        indexes = [models.Index(fields=["job", "start_date", "end_date"], name="absence_job_period_idx")]
+        constraints = [
+            models.CheckConstraint(condition=Q(end_date__gte=models.F("start_date")), name="absence_end_after_start"),
+            models.CheckConstraint(
+                condition=Q(is_full_day=True, start_time__isnull=True, end_time__isnull=True)
+                | Q(
+                    is_full_day=False,
+                    start_date=models.F("end_date"),
+                    start_time__isnull=False,
+                    end_time__gt=models.F("start_time"),
+                ),
+                name="absence_partial_has_times",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.get_absence_type_display()} {self.period_label}"
+
+    @property
+    def period_label(self) -> str:
+        if not self.is_full_day:
+            return f"{self.start_date:%d/%m/%Y} {self.start_time:%H:%M}–{self.end_time:%H:%M}"
+        if self.start_date == self.end_date:
+            return f"{self.start_date:%d/%m/%Y}"
+        return f"{self.start_date:%d/%m/%Y} a {self.end_date:%d/%m/%Y}"
+
+    @property
+    def short_label(self) -> str:
+        return self.SHORT_LABELS.get(self.absence_type, self.get_absence_type_display())
+
+    @property
+    def partial_minutes(self) -> int:
+        """Length of a partial absence in minutes (0 for full-day ones)."""
+        if self.is_full_day or not (self.start_time and self.end_time):
+            return 0
+        start = self.start_time.hour * 60 + self.start_time.minute
+        end = self.end_time.hour * 60 + self.end_time.minute
+        return max(0, end - start)
+
+    def covers(self, day: date) -> bool:
+        return self.start_date <= day <= self.end_date
+
+    def minutes_on(self, day: date, expected: int) -> int:
+        """Minutes of the day's target this absence covers (never more than the target)."""
+        if not self.covers(day) or expected <= 0:
+            return 0
+        return expected if self.is_full_day else min(self.partial_minutes, expected)

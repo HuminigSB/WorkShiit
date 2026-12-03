@@ -1,0 +1,71 @@
+{# Absence form fields. Behaviour (duration panels, smart switch) lives in base.html: [data-absence-form]. #}
+{% with duration=form.duration.value|default:"full" %}
+<div class="space-y-4"
+     data-absence-form
+     data-deduct-default="{{ deduct_by_default|join:',' }}"
+     data-full-day-only="{{ full_day_only|join:',' }}">
+
+  {% if form.non_field_errors %}
+    <div role="alert" class="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">
+      {% for e in form.non_field_errors %}<p>{{ e }}</p>{% endfor %}
+    </div>
+  {% endif %}
+
+  {% include "partials/field.html" with field=form.absence_type %}
+
+  {# Duration: segmented control (native radios, keyboard friendly) #}
+  <fieldset class="space-y-1.5">
+    <legend class="label">{{ form.duration.label }}</legend>
+    <div class="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
+      {% for radio in form.duration %}
+        <label class="relative cursor-pointer" data-duration-option="{{ radio.data.value }}">
+          <input type="radio" name="{{ radio.data.name }}" value="{{ radio.data.value }}" class="peer sr-only"
+                 {% if radio.data.value == duration %}checked{% endif %} data-absence-duration>
+          <span class="flex min-h-11 items-center justify-center rounded-lg px-3 text-sm font-medium text-slate-600 transition
+                       peer-checked:bg-white peer-checked:text-indigo-700 peer-checked:shadow-sm
+                       peer-focus-visible:ring-2 peer-focus-visible:ring-indigo-300
+                       peer-disabled:cursor-not-allowed peer-disabled:opacity-40">{{ radio.choice_label }}</span>
+        </label>
+      {% endfor %}
+    </div>
+    {% for error in form.duration.errors %}<p class="text-sm text-rose-600">{{ error }}</p>{% endfor %}
+  </fieldset>
+
+  {# Full day: date range #}
+  <div class="grid grid-cols-2 gap-3" data-duration-panel="full" {% if duration != "full" %}hidden{% endif %}>
+    {% include "partials/field.html" with field=form.start_date hide_optional=True %}
+    {% include "partials/field.html" with field=form.end_date hide_optional=True %}
+    <p class="col-span-2 -mt-1 text-xs text-slate-500">Para um único dia, deixe as duas datas iguais. Dias sem jornada (ex.: fim de semana) não contam.</p>
+  </div>
+
+  {# Partial: one date + time window #}
+  <div class="grid grid-cols-2 gap-3" data-duration-panel="partial" {% if duration != "partial" %}hidden{% endif %}>
+    <div class="col-span-2">{% include "partials/field.html" with field=form.date hide_optional=True %}</div>
+    {% include "partials/field.html" with field=form.start_time hide_optional=True %}
+    {% include "partials/field.html" with field=form.end_time hide_optional=True %}
+  </div>
+
+  {# Switch: deduct from the hour bank #}
+  {% with f=form.deduct_from_bank %}
+  <div class="rounded-xl border border-slate-200 bg-slate-50 p-3">
+    <label for="{{ f.id_for_label }}" class="flex cursor-pointer items-center justify-between gap-3">
+      <span class="text-base font-medium text-slate-800">Descontar do banco de horas?</span>
+      <span class="relative inline-flex shrink-0">
+        <input type="checkbox" id="{{ f.id_for_label }}" name="{{ f.html_name }}" value="on" role="switch"
+               class="peer sr-only" data-absence-deduct {% if f.value %}checked{% endif %}>
+        <span class="h-7 w-12 rounded-full bg-slate-300 transition peer-checked:bg-amber-500 peer-focus-visible:ring-2 peer-focus-visible:ring-indigo-300"></span>
+        <span class="pointer-events-none absolute left-0.5 top-0.5 h-6 w-6 rounded-full bg-white shadow transition peer-checked:translate-x-5"></span>
+      </span>
+    </label>
+    <p class="mt-1.5 text-xs text-slate-500" data-deduct-hint-off {% if f.value %}hidden{% endif %}>
+      <b class="text-emerald-700">Não</b>: o período é abonado (a meta do dia é considerada cumprida, sem saldo negativo).
+    </p>
+    <p class="mt-1.5 text-xs text-slate-500" data-deduct-hint-on {% if not f.value %}hidden{% endif %}>
+      <b class="text-amber-700">Sim</b>: a carga horária do período é descontada do saldo do banco de horas.
+    </p>
+  </div>
+  {% endwith %}
+
+  {% include "partials/field.html" with field=form.notes %}
+</div>
+{% endwith %}

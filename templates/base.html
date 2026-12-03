@@ -109,7 +109,66 @@
     </nav>
   {% endif %}
 
+  {# Modals loaded via HTMX (e.g. absence form) are swapped in here. #}
+  <div id="modal-root"></div>
+
   <script>
+    // ---- Modals: any dialog[data-modal] swapped into #modal-root opens itself. ----
+    (function () {
+      var root = document.getElementById("modal-root");
+      function openModal() {
+        var dialog = root.querySelector("dialog[data-modal]");
+        if (!dialog || dialog.open) return;
+        dialog.addEventListener("close", function () { root.innerHTML = ""; }, { once: true });
+        dialog.showModal();
+        var error = dialog.querySelector("[role=alert], .text-rose-600");
+        if (error) error.scrollIntoView({ block: "center" });
+      }
+      document.body.addEventListener("htmx:afterSwap", function (ev) {
+        if (ev.detail.target === root) openModal();
+      });
+      document.addEventListener("click", function (ev) {
+        if (ev.target.closest("[data-modal-close]")) ev.target.closest("dialog").close();
+        else if (ev.target.matches("dialog[data-modal]")) ev.target.close();  // click on backdrop
+      });
+    })();
+
+    // ---- Absence form: duration panels + smart "deduct from bank" switch. ----
+    (function () {
+      function list(el, attr) { return (el.dataset[attr] || "").split(",").filter(Boolean); }
+      function sync(form) {
+        var type = form.querySelector("[data-absence-type]").value;
+        var fullOnly = list(form, "fullDayOnly").indexOf(type) !== -1;
+        var partialRadio = form.querySelector("[data-absence-duration][value=partial]");
+        partialRadio.disabled = fullOnly;
+        if (fullOnly) form.querySelector("[data-absence-duration][value=full]").checked = true;
+        var duration = form.querySelector("[data-absence-duration]:checked").value;
+        form.querySelectorAll("[data-duration-panel]").forEach(function (panel) {
+          var active = panel.dataset.durationPanel === duration;
+          panel.hidden = !active;
+          // Hidden panel inputs are not posted, so stale values never reach the server.
+          panel.querySelectorAll("input").forEach(function (i) { i.disabled = !active; });
+        });
+        var deduct = form.querySelector("[data-absence-deduct]").checked;
+        form.querySelector("[data-deduct-hint-on]").hidden = !deduct;
+        form.querySelector("[data-deduct-hint-off]").hidden = deduct;
+      }
+      function init(scope) {
+        (scope || document).querySelectorAll("[data-absence-form]").forEach(sync);
+      }
+      document.addEventListener("change", function (ev) {
+        var form = ev.target.closest("[data-absence-form]");
+        if (!form) return;
+        if (ev.target.matches("[data-absence-type]")) {
+          // Suggest the switch from the type (e.g. Folga -> Sim); the user can still flip it.
+          form.querySelector("[data-absence-deduct]").checked = list(form, "deductDefault").indexOf(ev.target.value) !== -1;
+        }
+        sync(form);
+      });
+      document.addEventListener("DOMContentLoaded", function () { init(); });
+      document.body.addEventListener("htmx:afterSwap", function (ev) { init(ev.detail.target); });
+    })();
+
     // Optional cancellation reason, asked after the hx-confirm dialog (used via hx-vals="js:...").
     window.askCancelReason = function () {
       var reason = window.prompt("Motivo da anulação (opcional):", "");

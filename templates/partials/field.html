@@ -3,7 +3,7 @@
     <label class="flex min-h-12 items-center gap-3 text-base text-slate-700">{{ field }} {{ field.label }}</label>
   {% else %}
     <label for="{{ field.id_for_label }}" class="label">
-      {{ field.label }}{% if not field.field.required %} <span class="font-normal text-slate-400">(opcional)</span>{% endif %}
+      {{ field.label }}{% if not field.field.required and not hide_optional %} <span class="font-normal text-slate-400">(opcional)</span>{% endif %}
     </label>
     {{ field }}
   {% endif %}

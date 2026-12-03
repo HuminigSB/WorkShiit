@@ -1,0 +1,31 @@
+{# Rendered into #modal-root; base.html opens any dialog[data-modal] swapped in there. #}
+<dialog data-modal aria-labelledby="absence-modal-title"
+        class="m-0 mt-auto max-h-[92dvh] w-full max-w-none overflow-y-auto rounded-t-2xl bg-white p-0 shadow-xl backdrop:bg-slate-900/40
+               sm:m-auto sm:max-w-lg sm:rounded-2xl">
+  <form method="post" action="{% url 'timesheet:absence_new' job.pk %}"
+        hx-post="{% url 'timesheet:absence_new' job.pk %}" hx-target="#modal-root" hx-swap="innerHTML">
+    {% csrf_token %}
+    {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+    <header class="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-slate-100 bg-white px-4 py-3 sm:px-6">
+      <div class="min-w-0">
+        <h2 id="absence-modal-title" class="text-lg font-semibold">Lançar folga / ausência</h2>
+        <p class="truncate text-xs text-slate-500">{{ job.company.name }} · {{ job.user.get_full_name|default:job.user.username }}</p>
+      </div>
+      <button type="button" data-modal-close class="inline-flex h-11 w-11 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100" aria-label="Fechar">
+        <svg class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke-linecap="round"/></svg>
+      </button>
+    </header>
+
+    <div class="px-4 py-4 sm:px-6">
+      {% include "timesheet/partials/absence_form_body.html" %}
+    </div>
+
+    <footer class="sticky bottom-0 flex flex-col-reverse gap-2 border-t border-slate-100 bg-white px-4 py-3 pb-[max(.75rem,env(safe-area-inset-bottom))] sm:flex-row sm:justify-end sm:px-6">
+      <button type="button" data-modal-close class="btn btn-outline">Cancelar</button>
+      <button type="submit" class="btn btn-primary">
+        Salvar
+        <svg class="htmx-indicator h-5 w-5 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" class="opacity-25"/><path d="M4 12a8 8 0 018-8" stroke="currentColor" stroke-width="4" class="opacity-75"/></svg>
+      </button>
+    </footer>
+  </form>
+</dialog>

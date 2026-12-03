@@ -19,4 +19,6 @@ urlpatterns = [
     path("companies/<int:pk>/invite-code/", views.company_regenerate_code, name="company_regenerate_code"),
     path("entries/<int:pk>/photo/", views.entry_photo, name="entry_photo"),
     path("entries/<int:pk>/cancel/", views.entry_cancel, name="entry_cancel"),
+    path("jobs/<int:job_pk>/absences/new/", views.absence_new, name="absence_new"),
+    path("absences/<int:pk>/delete/", views.absence_delete, name="absence_delete"),
 ]

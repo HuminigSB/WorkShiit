@@ -7,7 +7,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.forms import UserCreationForm
 from django.utils import timezone
 
-from .models import Company, Job, TimeEntry
+from .models import Absence, Company, Job, TimeEntry
 
 User = get_user_model()
 
@@ -211,3 +211,101 @@ class PunchForm(forms.Form):
             return
         if diff_seconds > TimeEntry.MANUAL_TIME_THRESHOLD_SECONDS:
             cleaned["manual_timestamp"] = custom
+
+
+# --------------------------------------------------------------------------- #
+# Absence
+# --------------------------------------------------------------------------- #
+MAX_ABSENCE_DAYS = 366
+
+
+class AbsenceForm(TailwindMixin, forms.ModelForm):
+    """
+    Full day  -> start_date / end_date (a range: vacation, extended holidays).
+    Partial   -> one date (`date`) + start/end time.
+    Hidden fields are ignored server-side according to the chosen duration.
+    """
+
+    DURATION_FULL = "full"
+    DURATION_PARTIAL = "partial"
+
+    duration = forms.ChoiceField(
+        label="Duração",
+        choices=((DURATION_FULL, "Dia inteiro"), (DURATION_PARTIAL, "Parcial (horas)")),
+        initial=DURATION_FULL,
+        widget=forms.RadioSelect,
+    )
+    date = forms.DateField(label="Data", required=False, widget=forms.DateInput(attrs={"type": "date"}))
+
+    class Meta:
+        model = Absence
+        fields = ("absence_type", "start_date", "end_date", "start_time", "end_time", "deduct_from_bank", "notes")
+        widgets = {
+            "start_date": forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"),
+            "end_date": forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"),
+            "start_time": forms.TimeInput(attrs={"type": "time"}, format="%H:%M"),
+            "end_time": forms.TimeInput(attrs={"type": "time"}, format="%H:%M"),
+            "notes": forms.Textarea(
+                attrs={"rows": 2, "maxlength": 255, "placeholder": "Ex.: Consulta dentista, emenda de feriado…"}
+            ),
+        }
+
+    def __init__(self, *args, job=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.job = job
+        # Required-ness depends on the duration; checked in clean().
+        for name in ("start_date", "end_date"):
+            self.fields[name].required = False
+        self.fields["absence_type"].choices = Absence.Type.choices  # no empty "-----" option
+        self.fields["absence_type"].widget.attrs["data-absence-type"] = ""
+        self.fields["deduct_from_bank"].widget.attrs.update({"role": "switch", "data-absence-deduct": ""})
+        self.fields["duration"].widget.attrs.pop("class", None)  # radios are styled in the template
+
+    def clean(self):
+        cleaned = super().clean()
+        absence_type = cleaned.get("absence_type")
+        partial = cleaned.get("duration") == self.DURATION_PARTIAL
+        # Set before _post_clean() so the model check constraints see the right mode.
+        self.instance.is_full_day = not partial
+
+        if partial and absence_type in Absence.FULL_DAY_ONLY:
+            self.add_error("duration", f"{Absence.Type(absence_type).label} só pode ser lançado como dia inteiro.")
+            return cleaned
+
+        if partial:
+            day, start, end = cleaned.get("date"), cleaned.get("start_time"), cleaned.get("end_time")
+            if not day:
+                self.add_error("date", "Informe a data.")
+            if not start:
+                self.add_error("start_time", "Informe a hora de início.")
+            if not end:
+                self.add_error("end_time", "Informe a hora de fim.")
+            elif start and end <= start:
+                self.add_error("end_time", "A hora de fim deve ser depois da hora de início.")
+            cleaned["start_date"] = cleaned["end_date"] = day
+        else:
+            start_day, end_day = cleaned.get("start_date"), cleaned.get("end_date")
+            if not start_day:
+                self.add_error("start_date", "Informe a data de início.")
+            end_day = end_day or start_day  # a single day needs only the start date
+            if start_day and end_day:
+                if end_day < start_day:
+                    self.add_error("end_date", "A data fim deve ser igual ou posterior à data início.")
+                elif (end_day - start_day).days >= MAX_ABSENCE_DAYS:
+                    self.add_error("end_date", f"Lance no máximo {MAX_ABSENCE_DAYS} dias por vez.")
+            cleaned["end_date"] = end_day
+            cleaned["start_time"] = cleaned["end_time"] = None
+        return cleaned
+
+    def save(self, commit=True):
+        absence = super().save(commit=False)
+        absence.is_full_day = self.cleaned_data["duration"] == self.DURATION_FULL
+        absence.start_date = self.cleaned_data["start_date"]
+        absence.end_date = self.cleaned_data["end_date"]
+        absence.start_time = self.cleaned_data["start_time"]
+        absence.end_time = self.cleaned_data["end_time"]
+        if self.job is not None:
+            absence.job = self.job
+        if commit:
+            absence.save()
+        return absence

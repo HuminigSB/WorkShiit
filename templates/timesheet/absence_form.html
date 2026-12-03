@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Lançar ausência · {% endblock %}
+{# Fallback page when the modal is opened without HTMX (e.g. link opened in a new tab). #}
+{% block content %}
+<div class="mx-auto max-w-lg">
+  <a href="{{ next|default:'/' }}" class="inline-flex min-h-11 items-center text-sm text-slate-500 hover:underline">← Voltar</a>
+  <h1 class="text-xl font-semibold tracking-tight">Lançar folga / ausência</h1>
+  <p class="mb-4 text-sm text-slate-500">{{ job.company.name }} · {{ job.user.get_full_name|default:job.user.username }}</p>
+  <form method="post" class="card space-y-4 p-4 sm:p-6">
+    {% csrf_token %}
+    {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+    {% include "timesheet/partials/absence_form_body.html" %}
+    <button type="submit" class="btn btn-primary w-full">Salvar</button>
+  </form>
+</div>
+{% endblock %}
