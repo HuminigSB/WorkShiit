@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Absence, Company, Job, TimeEntry
+from .models import Absence, Company, DailyWorkload, Job, TimeEntry
 
 
 class JobInline(admin.TabularInline):
@@ -87,3 +87,13 @@ class AbsenceAdmin(admin.ModelAdmin):
     list_select_related = ("job__user", "job__company")
     autocomplete_fields = ("job",)
     readonly_fields = ("created_by", "created_at")
+
+
+@admin.register(DailyWorkload)
+class DailyWorkloadAdmin(admin.ModelAdmin):
+    list_display = ("date", "job", "expected_minutes", "captured_at")
+    list_filter = ("job__company",)
+    date_hierarchy = "date"
+    search_fields = ("job__user__username", "job__company__name")
+    autocomplete_fields = ("job",)
+    readonly_fields = ("captured_at",)

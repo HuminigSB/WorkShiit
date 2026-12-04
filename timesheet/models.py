@@ -2,7 +2,7 @@ import hashlib
 import hmac
 import secrets
 import string
-from datetime import date, timezone as dt_timezone
+from datetime import date, timedelta, timezone as dt_timezone
 from decimal import Decimal
 
 from django.conf import settings
@@ -198,6 +198,34 @@ class Job(models.Model):
             return False
         return True
 
+    def save(self, *args, **kwargs):
+        """
+        Before a schedule change is stored, freeze the target of every past day that
+        has no snapshot yet using the schedule that was in force until now, so the
+        change only affects today onwards.
+        """
+        update_fields = kwargs.get("update_fields")
+        schedule_may_change = self.pk and (update_fields is None or set(update_fields) & set(self.WEEKDAY_FIELDS))
+        with transaction.atomic():
+            if schedule_may_change:
+                previous = type(self).objects.filter(pk=self.pk).first()
+                if previous and any(getattr(previous, f) != getattr(self, f) for f in self.WEEKDAY_FIELDS):
+                    previous.freeze_past_targets()
+            super().save(*args, **kwargs)
+
+    def freeze_past_targets(self, until: date | None = None) -> int:
+        """Snapshot this instance's schedule on every in-effect day before `until` (default: today) still unfrozen."""
+        if not self.start_date:
+            return 0
+        last = (until or timezone.localdate()) - timedelta(days=1)
+        if self.end_date:
+            last = min(last, self.end_date)
+        if last < self.start_date:
+            return 0
+        days = [self.start_date + timedelta(days=i) for i in range((last - self.start_date).days + 1)]
+        return DailyWorkload.objects.freeze(self, days)
+
+
     # ---- state helpers ---------------------------------------------------- #
     @property
     def is_owner(self) -> bool:
@@ -212,6 +240,61 @@ class Job(models.Model):
         if not self.end_date:
             self.end_date = timezone.localdate()
         self.save(update_fields=["status", "end_date"])
+
+
+# --------------------------------------------------------------------------- #
+# DailyWorkload (snapshot of the day's target)
+# --------------------------------------------------------------------------- #
+class DailyWorkloadManager(models.Manager):
+    def freeze(self, job: "Job", days) -> int:
+        """
+        Store the job's *current* weekday target for each day in `days` that has no
+        snapshot yet. Never overwrites an existing snapshot. Returns how many were created.
+        """
+        days = set(days)
+        if not days:
+            return 0
+        existing = set(self.filter(job=job, date__in=days).values_list("date", flat=True))
+        missing = sorted(days - existing)
+        self.bulk_create(
+            [self.model(job=job, date=d, expected_minutes=job.get_expected_minutes_for_date(d)) for d in missing],
+            ignore_conflicts=True,  # a concurrent request may have frozen the same day
+            batch_size=500,
+        )
+        return len(missing)
+
+    def for_period(self, job: "Job", first_day: date, last_day: date) -> dict[date, int]:
+        return dict(
+            self.filter(job=job, date__range=(first_day, last_day), expected_minutes__isnull=False).values_list(
+                "date", "expected_minutes"
+            )
+        )
+
+
+class DailyWorkload(models.Model):
+    """
+    Target (minutes) of one job on one day, frozen when the day gets its first punch
+    or absence, or when the schedule is changed. A day without a row (or with NULL)
+    is a legacy day: its target falls back to the job's current weekday schedule.
+    """
+
+    job = models.ForeignKey(Job, on_delete=models.CASCADE, related_name="daily_workloads", verbose_name="vínculo")
+    date = models.DateField("dia")
+    expected_minutes = models.IntegerField(
+        "carga horária esperada (min)", null=True, blank=True, validators=DAY_MINUTES_VALIDATORS
+    )
+    captured_at = models.DateTimeField("capturada em", auto_now_add=True)
+
+    objects = DailyWorkloadManager()
+
+    class Meta:
+        ordering = ["job", "date"]
+        verbose_name = "carga horária do dia"
+        verbose_name_plural = "cargas horárias dos dias"
+        constraints = [models.UniqueConstraint(fields=["job", "date"], name="unique_daily_workload_per_job_day")]
+
+    def __str__(self) -> str:
+        return f"{self.job} {self.date:%d/%m/%Y}: {self.expected_minutes} min"
 
 
 # --------------------------------------------------------------------------- #
@@ -294,6 +377,8 @@ class TimeEntry(models.Model):
                 self.timestamp = self.recorded_at
             self.audit_hash = self.compute_audit_hash()
             type(self).objects.filter(pk=self.pk).update(timestamp=self.timestamp, audit_hash=self.audit_hash)
+            # First punch of the day freezes the day's target (no-op for later punches).
+            DailyWorkload.objects.freeze(self.job, [timezone.localdate(self.timestamp)])
 
     def delete(self, *args, **kwargs):
         raise ValidationError("Registros de ponto são imutáveis e não podem ser excluídos. Use a anulação.")
@@ -465,6 +550,15 @@ class Absence(models.Model):
         start = self.start_time.hour * 60 + self.start_time.minute
         end = self.end_time.hour * 60 + self.end_time.minute
         return max(0, end - start)
+
+    def save(self, *args, **kwargs):
+        with transaction.atomic():
+            super().save(*args, **kwargs)
+            # Launching an absence freezes the target of the days it covers.
+            DailyWorkload.objects.freeze(self.job, self.days())
+
+    def days(self) -> list[date]:
+        return [self.start_date + timedelta(days=i) for i in range((self.end_date - self.start_date).days + 1)]
 
     def covers(self, day: date) -> bool:
         return self.start_date <= day <= self.end_date

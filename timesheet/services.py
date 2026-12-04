@@ -18,7 +18,7 @@ from django.template.loader import render_to_string
 from django.utils import timezone
 from PIL import Image, ImageOps
 
-from .models import Absence, Job, TimeEntry
+from .models import Absence, DailyWorkload, Job, TimeEntry
 
 logger = logging.getLogger(__name__)
 
@@ -132,7 +132,7 @@ def worked_intervals(job: Job, start: datetime, end: datetime, now: datetime | N
 @dataclass
 class DaySummary:
     """
-    expected  = workload from the weekly schedule;
+    expected  = the day's target: its snapshot (DailyWorkload) or, for legacy days, the weekly schedule;
     excused   = part of it waived by absences without deduction (abono);
     deducted  = part of it covered by absences that deduct from the hour bank;
     target    = expected - excused (what still has to be worked);
@@ -200,6 +200,33 @@ def absence_minutes(absences: list[Absence], day: date, expected: int) -> tuple[
     return excused, deducted
 
 
+def expected_minutes_by_day(job: Job, first_day: date, last_day: date, today: date) -> dict[date, int]:
+    """
+    Target of each day in the period:
+      * day outside the job's period -> 0;
+      * day with a snapshot (DailyWorkload) -> the frozen value, whatever the schedule is now;
+      * legacy day without snapshot -> current weekday schedule (fallback). Past legacy
+        days are frozen right away, so later schedule changes no longer touch them.
+    """
+    frozen = DailyWorkload.objects.for_period(job, first_day, last_day)
+    targets: dict[date, int] = {}
+    to_freeze: list[date] = []
+    day = first_day
+    while day <= last_day:
+        if not job.is_in_effect_on(day):
+            targets[day] = 0
+        elif day in frozen:
+            targets[day] = frozen[day]
+        else:
+            targets[day] = job.get_expected_minutes_for_date(day)
+            if day < today:
+                to_freeze.append(day)
+        day += timedelta(days=1)
+    if to_freeze:
+        DailyWorkload.objects.freeze(job, to_freeze)
+    return targets
+
+
 def daily_summaries(
     job: Job, first_day: date, last_day: date, now: datetime | None = None, include_cancelled: bool = False
 ) -> list[DaySummary]:
@@ -231,10 +258,12 @@ def daily_summaries(
             absences_per_day[day].append(absence)
             day += timedelta(days=1)
 
+    targets = expected_minutes_by_day(job, first_day, last_day, today)
+
     rows = []
     day = first_day
     while day <= last_day:
-        expected = job.get_expected_minutes_for_date(day) if job.is_in_effect_on(day) else 0
+        expected = targets[day]
         excused, deducted = absence_minutes(absences_per_day[day], day, expected)
         rows.append(
             DaySummary(

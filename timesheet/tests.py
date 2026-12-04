@@ -17,7 +17,7 @@ from django.utils import timezone
 from PIL import Image
 
 from . import services
-from .models import Absence, Company, Job, TimeEntry
+from .models import Absence, Company, DailyWorkload, Job, TimeEntry
 
 User = get_user_model()
 MEDIA = tempfile.mkdtemp()
@@ -634,3 +634,104 @@ class AbsenceTests(TestCase):
         r = self.client.post(reverse("timesheet:absence_delete", args=[a.pk]), headers={"HX-Request": "true"})
         self.assertEqual(r.status_code, 204)
         self.assertFalse(Absence.objects.exists())
+
+
+class DailyWorkloadSnapshotTests(TestCase):
+    FRIDAY = date(2026, 11, 27)  # 480 min by default
+
+    def setUp(self):
+        self.tz = timezone.get_current_timezone()
+        self.owner = User.objects.create_user("owner", "owner@example.com", "pw-12345!")
+        self.company = Company.objects.create(name="Acme", created_by=self.owner)
+        self.job = Job.objects.create(
+            user=self.owner, company=self.company, role=Job.Role.OWNER, status=Job.Status.APPROVED
+        )
+        self.job.start_date = date(2026, 11, 1)
+        self.job.save()
+
+    def at(self, day, h, m=0):
+        return timezone.make_aware(datetime(day.year, day.month, day.day, h, m), self.tz)
+
+    def row(self, day, now=None):
+        [row] = services.daily_summaries(self.job, day, day, now=now or self.at(day + timedelta(days=1), 12))
+        return row
+
+    def snapshot(self, day):
+        return DailyWorkload.objects.filter(job=self.job, date=day).values_list("expected_minutes", flat=True).first()
+
+    def set_friday(self, minutes):
+        self.job.friday_minutes = minutes
+        self.job.save()
+
+    def test_first_punch_freezes_target_and_later_punches_keep_it(self):
+        create_entry_at(self.job, self.at(self.FRIDAY, 8), "IN")
+        self.assertEqual(self.snapshot(self.FRIDAY), 480)
+        DailyWorkload.objects.filter(job=self.job, date=self.FRIDAY).update(expected_minutes=450)
+        create_entry_at(self.job, self.at(self.FRIDAY, 16), "OUT")
+        self.assertEqual(self.snapshot(self.FRIDAY), 450)  # never overwritten
+        self.assertEqual(DailyWorkload.objects.filter(job=self.job).count(), 1)
+
+    def test_schedule_change_does_not_rewrite_punched_day(self):
+        create_entry_at(self.job, self.at(self.FRIDAY, 8), "IN")
+        create_entry_at(self.job, self.at(self.FRIDAY, 15), "OUT")  # 7h worked
+        with mock.patch("django.utils.timezone.localdate", return_value=self.FRIDAY):
+            self.set_friday(420)  # same-day change: today is already frozen by the punch
+        row = self.row(self.FRIDAY)
+        self.assertEqual((row.expected, row.balance), (480, -60))
+
+    def test_schedule_change_freezes_unpunched_past_days_with_old_value(self):
+        empty_friday = self.FRIDAY - timedelta(days=7)
+        self.set_friday(420)
+        self.assertEqual(self.snapshot(empty_friday), 480)
+        self.assertEqual(self.row(empty_friday).expected, 480)
+
+    def test_legacy_day_without_snapshot_falls_back_and_gets_frozen(self):
+        create_entry_at(self.job, self.at(self.FRIDAY, 8), "IN")
+        DailyWorkload.objects.filter(job=self.job).delete()  # simulate a day recorded before snapshots
+        Job.objects.filter(pk=self.job.pk).update(friday_minutes=420)  # bypasses Job.save
+        self.job.refresh_from_db()
+        self.assertEqual(self.row(self.FRIDAY).expected, 420)  # fallback = current schedule
+        self.assertEqual(self.snapshot(self.FRIDAY), 420)  # ...now frozen
+        self.set_friday(360)
+        self.assertEqual(self.row(self.FRIDAY).expected, 420)
+
+    def test_null_snapshot_is_treated_as_legacy(self):
+        DailyWorkload.objects.create(job=self.job, date=self.FRIDAY, expected_minutes=None)
+        self.assertEqual(self.row(self.FRIDAY).expected, 480)
+
+    def test_absence_freezes_every_covered_day(self):
+        monday, sunday = date(2026, 11, 23), date(2026, 11, 29)
+        Absence.objects.create(job=self.job, absence_type=Absence.Type.FERIAS, start_date=monday, end_date=sunday)
+        self.assertEqual(DailyWorkload.objects.filter(job=self.job, date__range=(monday, sunday)).count(), 7)
+        self.assertEqual(self.snapshot(sunday), 0)
+        self.set_friday(420)
+        row = self.row(self.FRIDAY)
+        self.assertEqual((row.expected, row.excused, row.balance), (480, 480, 0))
+
+    def test_reading_today_or_future_does_not_freeze(self):
+        today = self.FRIDAY
+        services.daily_summaries(self.job, today, today + timedelta(days=3), now=self.at(today, 7))
+        self.assertFalse(DailyWorkload.objects.filter(job=self.job, date__gte=today).exists())
+
+    def test_month_totals_mix_frozen_and_current_targets(self):
+        create_entry_at(self.job, self.at(self.FRIDAY, 8), "IN")  # frozen 480
+        self.set_friday(420)
+        next_friday = self.FRIDAY + timedelta(days=7)
+        rows = services.daily_summaries(self.job, self.FRIDAY, next_friday, now=self.at(next_friday, 23))
+        self.assertEqual((rows[0].expected, rows[-1].expected), (480, 420))
+
+    def test_archive_and_non_schedule_saves_do_not_freeze(self):
+        self.job.archive()
+        self.job.role_title = "Dev"
+        self.job.save()
+        self.assertFalse(DailyWorkload.objects.exists())
+
+    def test_schedule_view_change_keeps_history(self):
+        empty_friday = self.FRIDAY - timedelta(days=7)
+        self.client.force_login(self.owner)
+        data = {f: getattr(self.job, f) for f in Job.WEEKDAY_FIELDS}
+        data.update(friday_minutes=420, role_title="", hourly_rate="")
+        self.client.post(reverse("timesheet:job_schedule", args=[self.job.pk]), data)
+        self.job.refresh_from_db()
+        self.assertEqual(self.job.friday_minutes, 420)
+        self.assertEqual(self.row(empty_friday).expected, 480)
