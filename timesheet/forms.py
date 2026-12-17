@@ -123,7 +123,7 @@ class JobScheduleForm(TailwindMixin, forms.ModelForm):
         fields = ("role_title", "hourly_rate", *Job.WEEKDAY_FIELDS)
         widgets = {
             "hourly_rate": forms.NumberInput(attrs={"inputmode": "decimal", "step": "0.01"}),
-            **{f: forms.NumberInput(attrs={"min": 0, "max": 1440, "step": 5, "inputmode": "numeric"}) for f in Job.WEEKDAY_FIELDS},
+            **{f: forms.NumberInput(attrs={"min": 0, "max": 1440, "step": 1, "inputmode": "numeric"}) for f in Job.WEEKDAY_FIELDS},
         }
 
 
